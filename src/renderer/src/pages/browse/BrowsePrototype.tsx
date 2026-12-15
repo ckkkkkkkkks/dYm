@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
   ArrowDownWideNarrow,
   ArrowUpNarrowWide,
@@ -54,6 +54,8 @@ const sortOptions: { field: PostSortField; label: string }[] = [
 
 export default function BrowsePrototype(): React.JSX.Element {
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const urlAuthor = searchParams.get('author') || searchParams.get('user') || ''
   const [posts, setPosts] = useState<DbPost[]>([])
   const [authors, setAuthors] = useState<PostAuthor[]>([])
   const [creatorRecords, setCreatorRecords] = useState<DbUser[]>([])
@@ -64,7 +66,7 @@ export default function BrowsePrototype(): React.JSX.Element {
   const [downloadOpen, setDownloadOpen] = useState(false)
   const [search, setSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
-  const [author, setAuthor] = useState('')
+  const [author, setAuthor] = useState(urlAuthor)
   const [authorOpen, setAuthorOpen] = useState(false)
   const [selectedTags, setSelectedTags] = useState<string[]>([])
   const [tagSearch, setTagSearch] = useState('')
@@ -219,9 +221,30 @@ export default function BrowsePrototype(): React.JSX.Element {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [posts, selected, viewerOpen, navigate])
 
+  useEffect(() => {
+    setAuthor(urlAuthor)
+  }, [urlAuthor])
+
+  const setAuthorAndUrl = useCallback(
+    (secUid: string): void => {
+      setAuthor(secUid)
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev)
+          next.delete('user')
+          if (secUid) next.set('author', secUid)
+          else next.delete('author')
+          return next
+        },
+        { replace: true }
+      )
+    },
+    [setSearchParams]
+  )
+
   const clearFilters = (): void => {
     setSearch('')
-    setAuthor('')
+    setAuthorAndUrl('')
     setSelectedTags([])
     setLevels([0, 10])
     setRatingFilter('all')
@@ -257,7 +280,7 @@ export default function BrowsePrototype(): React.JSX.Element {
     [creatorRecords]
   )
   const selectAuthor = (secUid: string): void => {
-    setAuthor(secUid)
+    setAuthorAndUrl(secUid)
     setAuthorOpen(false)
   }
   const filteredTags = tags.filter((item) =>
@@ -276,7 +299,9 @@ export default function BrowsePrototype(): React.JSX.Element {
     analyzedOnly
   )
   const authorName = author
-    ? (authors.find((item) => item.sec_uid === author)?.nickname ?? '作者')
+    ? (authors.find((item) => item.sec_uid === author)?.nickname ??
+      creatorMap.get(author)?.nickname ??
+      '作者')
     : '全部作者'
 
   return (
@@ -372,7 +397,7 @@ export default function BrowsePrototype(): React.JSX.Element {
                 >
                   <button
                     onClick={() => {
-                      setAuthor('')
+                      setAuthorAndUrl('')
                       setAuthorOpen(false)
                     }}
                     className={`flex h-8 w-full items-center gap-2 rounded-[6px] px-2 text-left text-[13px] ${
