@@ -17,6 +17,7 @@ import {
   SquarePen,
   Tag,
   Tags,
+  Trash2,
   UserRound,
   Users,
   Video,
@@ -25,6 +26,15 @@ import {
 import { toast } from 'sonner'
 import { MediaViewer } from '@/components/media/MediaViewer'
 import { VideoDownloadDialog } from '@/components/media/VideoDownloadDialog'
+import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle
+} from '@/components/ui/dialog'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -63,6 +73,9 @@ export default function BrowsePrototype(): React.JSX.Element {
   const [covers, setCovers] = useState<Record<string, string>>({})
   const [selected, setSelected] = useState<DbPost | null>(null)
   const [viewerOpen, setViewerOpen] = useState(false)
+  const [deleteTarget, setDeleteTarget] = useState<DbPost | null>(null)
+  const [deletingPost, setDeletingPost] = useState(false)
+  const [postRefreshMap, setPostRefreshMap] = useState<Record<number, number>>({})
   const [downloadOpen, setDownloadOpen] = useState(false)
   const [search, setSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
@@ -266,6 +279,53 @@ export default function BrowsePrototype(): React.JSX.Element {
     },
     []
   )
+  const removePostFromState = useCallback(
+    (postId: number): void => {
+      const index = posts.findIndex((p) => p.id === postId)
+      const next = posts.filter((p) => p.id !== postId)
+      setPosts(next)
+      setTotal((current) => Math.max(0, current - 1))
+      if (selected?.id === postId) {
+        if (viewerOpen) {
+          const nextSelected = next[index] ?? next[index - 1] ?? null
+          setSelected(nextSelected)
+          if (!nextSelected) setViewerOpen(false)
+        } else {
+          setSelected(null)
+        }
+      }
+    },
+    [posts, selected, viewerOpen]
+  )
+  const handleConfirmDeletePost = async (): Promise<void> => {
+    if (!deleteTarget || deletingPost) return
+    setDeletingPost(true)
+    try {
+      await window.api.files.deletePost(deleteTarget.id)
+      removePostFromState(deleteTarget.id)
+      setDeleteTarget(null)
+      toast.success('已删除作品')
+    } catch (error) {
+      toast.error(`删除失败：${(error as Error).message}`)
+    } finally {
+      setDeletingPost(false)
+    }
+  }
+  const handlePostUpdated = useCallback(async (post: DbPost): Promise<void> => {
+    try {
+      const path = await window.api.post.getCoverPath(post.sec_uid, post.folder_name)
+      setCovers((current) => ({
+        ...current,
+        [post.aweme_id]: path ? toMediaSrc(path) : ''
+      }))
+    } catch {
+      /* ignore */
+    }
+    setPostRefreshMap((current) => ({
+      ...current,
+      [post.id]: (current[post.id] ?? 0) + 1
+    }))
+  }, [])
   const toggleTag = (tag: string): void => {
     setSelectedTags((current) =>
       current.includes(tag) ? current.filter((item) => item !== tag) : [...current, tag]
@@ -689,11 +749,13 @@ export default function BrowsePrototype(): React.JSX.Element {
                 key={post.id}
                 post={post}
                 cover={covers[post.aweme_id]}
+                refreshKey={postRefreshMap[post.id] ?? 0}
                 onOpen={openPost}
                 onSelect={setSelected}
                 onAnnotate={() => navigate(`/tags/video/${post.id}`)}
                 onCreator={() => navigate(`/creators?user=${encodeURIComponent(post.sec_uid)}`)}
                 onRate={handleSetPostRating}
+                onDelete={setDeleteTarget}
               />
             ))}
           </div>
@@ -740,7 +802,41 @@ export default function BrowsePrototype(): React.JSX.Element {
         onSelectPost={setSelected}
         onAnnotate={(postId) => navigate(`/tags/video/${postId}`)}
         onViewCreator={(secUid) => navigate(`/creators?user=${encodeURIComponent(secUid)}`)}
+        onPostDeleted={removePostFromState}
+        onPostUpdated={(post) => void handlePostUpdated(post)}
       />
+      <Dialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && !deletingPost) setDeleteTarget(null)
+        }}
+      >
+        <DialogContent className="sm:max-w-[400px]">
+          <DialogHeader>
+            <DialogTitle>删除作品</DialogTitle>
+            <DialogDescription>
+              确认删除「{deleteTarget?.caption || deleteTarget?.desc || '无标题'}
+              」吗？该操作会同时删除数据库记录与本地文件，无法撤销。
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2 sm:gap-2">
+            <Button
+              variant="outline"
+              disabled={deletingPost}
+              onClick={() => setDeleteTarget(null)}
+            >
+              取消
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={deletingPost}
+              onClick={() => void handleConfirmDeletePost()}
+            >
+              {deletingPost ? '删除中…' : '确认删除'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <VideoDownloadDialog open={downloadOpen} onOpenChange={setDownloadOpen} />
     </div>
   )
@@ -749,19 +845,23 @@ export default function BrowsePrototype(): React.JSX.Element {
 function BrowseCard({
   post,
   cover,
+  refreshKey,
   onOpen,
   onSelect,
   onAnnotate,
   onCreator,
-  onRate
+  onRate,
+  onDelete
 }: {
   post: DbPost
   cover?: string
+  refreshKey: number
   onOpen: (post: DbPost) => void
   onSelect: (post: DbPost) => void
   onAnnotate: () => void
   onCreator: () => void
   onRate: (postId: number, rating: ManualRating) => void
+  onDelete: (post: DbPost) => void
 }): React.JSX.Element {
   const tags = getMergedTags(post)
   const isAlbum = post.aweme_type === 68
@@ -779,7 +879,7 @@ function BrowseCard({
     return () => {
       alive = false
     }
-  }, [isAlbum, post.sec_uid, post.folder_name, post.aweme_type])
+  }, [isAlbum, post.sec_uid, post.folder_name, post.aweme_type, refreshKey])
   const pill =
     level == null
       ? null
@@ -1001,6 +1101,13 @@ function BrowseCard({
         >
           <RotateCw size={13} className="mr-2" />
           重新下载
+        </ContextMenuItem>
+        <ContextMenuItem
+          onClick={() => onDelete(post)}
+          className="h-7 rounded-[6px] px-2 text-xs text-[var(--danger)] focus:bg-[var(--danger-soft)] focus:text-[var(--danger)]"
+        >
+          <Trash2 size={13} className="mr-2" />
+          删除作品
         </ContextMenuItem>
       </ContextMenuContent>
     </ContextMenu>

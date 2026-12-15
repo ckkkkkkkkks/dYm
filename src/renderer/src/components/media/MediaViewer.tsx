@@ -20,10 +20,12 @@ import {
   SkipForward,
   Sparkles,
   Tag,
+  Trash2,
   Volume2,
   VolumeX,
   X
 } from 'lucide-react'
+import { toast } from 'sonner'
 import { getAvatarUrl, getMergedTags, toMediaSrc } from '@/lib/utils'
 import { formatBytes, formatCompactNumber, formatMillisTime, formatPostDate } from '@/lib/format'
 
@@ -37,6 +39,8 @@ interface MediaViewerProps {
   onAuthorClick?: (secUid: string) => void
   onAnnotate?: (postId: number) => void
   onViewCreator?: (secUid: string) => void
+  onPostDeleted?: (postId: number) => void
+  onPostUpdated?: (post: DbPost) => void
 }
 
 const IMAGE_AUTO_INTERVAL = 3000
@@ -64,7 +68,9 @@ export function MediaViewer({
   onSelectPost,
   onAuthorClick,
   onAnnotate,
-  onViewCreator
+  onViewCreator,
+  onPostDeleted,
+  onPostUpdated
 }: MediaViewerProps): React.JSX.Element | null {
   const [media, setMedia] = useState<MediaFiles | null>(null)
   const [loading, setLoading] = useState(false)
@@ -83,6 +89,10 @@ export function MediaViewer({
   const [rateMenuOpen, setRateMenuOpen] = useState(false)
   const [loop, setLoop] = useState(false)
   const [boosted, setBoosted] = useState(false)
+  const [confirmDeleteImage, setConfirmDeleteImage] = useState(false)
+  const [deletingImage, setDeletingImage] = useState(false)
+  const [confirmDeletePost, setConfirmDeletePost] = useState(false)
+  const [deletingPost, setDeletingPost] = useState(false)
 
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const autoTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
@@ -96,26 +106,31 @@ export function MediaViewer({
   // 快速切换作品时，旧请求可能晚于新请求返回，用序号丢弃过期结果
   const mediaRequestSeq = useRef(0)
 
-  const loadMedia = useCallback(async (): Promise<void> => {
-    if (!post) return
-    const seq = ++mediaRequestSeq.current
-    setMedia(null)
-    setLoading(true)
-    try {
-      const result = await window.api.post.getMediaFiles(
-        post.sec_uid,
-        post.folder_name,
-        post.aweme_type
-      )
-      if (seq !== mediaRequestSeq.current) return
-      setMedia(result)
-    } catch (error) {
-      if (seq !== mediaRequestSeq.current) return
-      console.error('Failed to load media:', error)
-    } finally {
-      if (seq === mediaRequestSeq.current) setLoading(false)
-    }
-  }, [post])
+  const loadMedia = useCallback(
+    async (silent = false): Promise<void> => {
+      if (!post) return
+      const seq = ++mediaRequestSeq.current
+      if (!silent) {
+        setMedia(null)
+        setLoading(true)
+      }
+      try {
+        const result = await window.api.post.getMediaFiles(
+          post.sec_uid,
+          post.folder_name,
+          post.aweme_type
+        )
+        if (seq !== mediaRequestSeq.current) return
+        setMedia(result)
+      } catch (error) {
+        if (seq !== mediaRequestSeq.current) return
+        console.error('Failed to load media:', error)
+      } finally {
+        if (!silent && seq === mediaRequestSeq.current) setLoading(false)
+      }
+    },
+    [post]
+  )
 
   useEffect(() => {
     if (open && post) {
@@ -128,6 +143,8 @@ export function MediaViewer({
       setRate(1)
       setRateMenuOpen(false)
       setBoosted(false)
+      setConfirmDeleteImage(false)
+      setConfirmDeletePost(false)
       setCreator(null)
       window.api.user
         .getAll()
@@ -137,6 +154,8 @@ export function MediaViewer({
       setMedia(null)
       setCurrentIndex(0)
       setManualOverride(false)
+      setConfirmDeleteImage(false)
+      setConfirmDeletePost(false)
       if (audioRef.current) {
         audioRef.current.pause()
         audioRef.current.currentTime = 0
@@ -226,7 +245,9 @@ export function MediaViewer({
   const isImages = media?.type === 'images'
   const images = media?.images || []
   const imageVideos = media?.imageVideos || []
+  const currentImage = images[currentIndex] || null
   const currentImageVideo = imageVideos[currentIndex] || null
+  const canDeleteCurrentImage = Boolean(currentImage && !/^https?:\/\//i.test(currentImage))
   const hasMultipleImages = images.length > 1
   const postPosition = post ? allPosts.findIndex((item) => item.id === post.id) : -1
   const isVideo = media?.type === 'video' && !!media?.video
@@ -259,16 +280,19 @@ export function MediaViewer({
 
   const handlePrev = useCallback(() => {
     setManualOverride(true)
+    setConfirmDeleteImage(false)
     setCurrentIndex((prev) => (prev > 0 ? prev - 1 : images.length - 1))
   }, [images.length])
 
   const handleNext = useCallback(() => {
     setManualOverride(true)
+    setConfirmDeleteImage(false)
     setCurrentIndex((prev) => (prev < images.length - 1 ? prev + 1 : 0))
   }, [images.length])
 
   const handleSelectIndex = (idx: number): void => {
     setManualOverride(true)
+    setConfirmDeleteImage(false)
     setCurrentIndex(idx)
   }
 
@@ -347,8 +371,53 @@ export function MediaViewer({
     if (!post) return
     try {
       await window.api.post.redownload(post.aweme_id)
+      toast.success('已标记重新下载')
     } catch (error) {
-      console.error('Failed to mark redownload:', error)
+      toast.error(`重新下载失败：${(error as Error).message}`)
+    }
+  }
+
+  const handleDeleteCurrentImage = async (): Promise<void> => {
+    if (!post || !currentImage || deletingImage) return
+    setDeletingImage(true)
+    try {
+      const result = await window.api.post.deleteAlbumImage(
+        post.id,
+        currentImage,
+        currentImageVideo
+      )
+      setConfirmDeleteImage(false)
+      if (result.deletedPost) {
+        toast.success('已删除最后一张图并移除作品')
+        if (onPostDeleted) onPostDeleted(post.id)
+        else onOpenChange(false)
+        return
+      }
+      toast.success(`已删除当前图片，剩余 ${result.remainingImages} 张`)
+      setManualOverride(true)
+      setCurrentIndex((prev) => Math.min(prev, Math.max(0, result.remainingImages - 1)))
+      await loadMedia(true)
+      onPostUpdated?.(post)
+    } catch (error) {
+      toast.error(`删除图片失败：${(error as Error).message}`)
+    } finally {
+      setDeletingImage(false)
+    }
+  }
+
+  const handleDeleteCurrentPost = async (): Promise<void> => {
+    if (!post || deletingPost) return
+    setDeletingPost(true)
+    try {
+      await window.api.files.deletePost(post.id)
+      setConfirmDeletePost(false)
+      toast.success('已删除作品')
+      if (onPostDeleted) onPostDeleted(post.id)
+      else onOpenChange(false)
+    } catch (error) {
+      toast.error(`删除失败：${(error as Error).message}`)
+    } finally {
+      setDeletingPost(false)
     }
   }
 
@@ -544,10 +613,60 @@ export function MediaViewer({
                           />
                         ))}
                       </div>
-                      <div className="absolute bottom-9 left-1/2 flex h-[22px] -translate-x-1/2 items-center rounded-[11px] bg-black/50 px-[9px] text-[11px] font-medium text-white">
-                        第 {currentIndex + 1} / {images.length} 张
-                      </div>
                     </>
+                  )}
+                  {images.length > 0 && (
+                    <div
+                      className={`absolute left-1/2 z-10 flex -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-full bg-black/60 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-sm ${
+                        hasMultipleImages ? 'bottom-9' : 'bottom-4'
+                      }`}
+                    >
+                      <span>
+                        第 {currentIndex + 1} / {images.length} 张
+                      </span>
+                      {canDeleteCurrentImage && (
+                        <>
+                          <span className="h-3 w-px bg-white/25" />
+                          {confirmDeleteImage ? (
+                            <span className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={deletingImage}
+                                onClick={() => void handleDeleteCurrentImage()}
+                                className="rounded-full bg-[#FF3B30] px-2 py-0.5 text-[11px] font-medium text-white transition-colors hover:bg-[#FF3B30]/90 disabled:opacity-50"
+                              >
+                                {deletingImage
+                                  ? '删除中…'
+                                  : images.length <= 1
+                                    ? '最后一张，确认删除作品'
+                                    : '确认删除'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={deletingImage}
+                                onClick={() => setConfirmDeleteImage(false)}
+                                className="rounded-full bg-white/15 px-2 py-0.5 text-[11px] text-white/85 transition-colors hover:bg-white/25 disabled:opacity-50"
+                              >
+                                取消
+                              </button>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setManualOverride(true)
+                                setConfirmDeleteImage(true)
+                              }}
+                              className="flex items-center gap-1 text-white/85 transition-colors hover:text-[#FF6961]"
+                              title="删除当前显示的这张图片"
+                            >
+                              <Trash2 size={12} />
+                              删除当前这张图
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
                   )}
                   {media.music && (
                     <>
@@ -963,29 +1082,58 @@ export function MediaViewer({
             )}
 
             {/* 操作 */}
-            <div className="flex gap-1.5 whitespace-nowrap">
+            <div className="grid grid-cols-2 gap-1.5 whitespace-nowrap">
               <button
                 onClick={handleDownload}
-                className="flex h-8 flex-1 items-center justify-center gap-1.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] text-xs font-medium text-[var(--text-primary)]"
+                className="flex h-8 items-center justify-center gap-1.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-muted)]"
               >
-                <FolderOpen size={13} className="hidden text-[var(--text-secondary)] xl:block" />
+                <FolderOpen size={13} className="text-[var(--text-secondary)]" />
                 打开文件夹
               </button>
               <button
                 type="button"
                 onClick={() => post && onAnnotate?.(post.id)}
-                className="flex h-8 flex-1 items-center justify-center gap-1.5 rounded-[6px] bg-[var(--text-primary)] text-xs font-medium text-white"
+                className="flex h-8 items-center justify-center gap-1.5 rounded-[6px] bg-[var(--text-primary)] text-xs font-medium text-white hover:opacity-90"
               >
-                <Tag size={13} className="hidden xl:block" />
+                <Tag size={13} />
                 在内容库中标注
               </button>
               <button
                 onClick={() => void handleRedownload()}
-                className="flex h-8 flex-1 items-center justify-center gap-1.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] text-xs font-medium text-[var(--text-primary)]"
+                className="flex h-8 items-center justify-center gap-1.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-muted)]"
               >
-                <RotateCw size={13} className="hidden text-[var(--text-secondary)] xl:block" />
+                <RotateCw size={13} className="text-[var(--text-secondary)]" />
                 重新下载
               </button>
+              {confirmDeletePost ? (
+                <div className="flex h-8 items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={deletingPost}
+                    onClick={() => void handleDeleteCurrentPost()}
+                    className="flex h-8 flex-1 items-center justify-center rounded-[6px] bg-[var(--danger)] text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+                  >
+                    {deletingPost ? '删除中…' : '确认删除'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deletingPost}
+                    onClick={() => setConfirmDeletePost(false)}
+                    className="flex h-8 items-center justify-center rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2 text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-muted)]"
+                  >
+                    取消
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeletePost(true)}
+                  className="flex h-8 items-center justify-center gap-1.5 rounded-[6px] border border-[var(--danger)]/35 bg-[var(--danger-soft)] text-xs font-medium text-[var(--danger)] hover:bg-[var(--danger)] hover:text-white transition-colors"
+                >
+                  <Trash2 size={13} />
+                  删除作品
+                </button>
+              )}
             </div>
 
             {/* 相关推荐 */}

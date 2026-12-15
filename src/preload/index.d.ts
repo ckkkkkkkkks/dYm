@@ -536,6 +536,11 @@ declare global {
       awemeType: number
     ) => Promise<MediaFiles | null>
     openFolder: (secUid: string, folderName: string) => Promise<void>
+    deleteAlbumImage: (
+      postId: number,
+      imageUrlPath: string,
+      videoUrlPath?: string | null
+    ) => Promise<{ remainingImages: number; deletedPost: boolean }>
     scanBroken: () => Promise<BrokenPostInfo[]>
     redownload: (awemeId: string) => Promise<{ success: boolean; message: string }>
     batchRedownload: (awemeIds: string[]) => Promise<{ success: number; failed: number }>

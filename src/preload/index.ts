@@ -214,6 +214,12 @@ const postAPI = {
     ipcRenderer.invoke('post:getMediaFiles', secUid, folderName, awemeType),
   openFolder: (secUid: string, folderName: string): Promise<void> =>
     ipcRenderer.invoke('post:openFolder', secUid, folderName),
+  deleteAlbumImage: (
+    postId: number,
+    imageUrlPath: string,
+    videoUrlPath?: string | null
+  ): Promise<{ remainingImages: number; deletedPost: boolean }> =>
+    ipcRenderer.invoke('post:deleteAlbumImage', postId, imageUrlPath, videoUrlPath),
   scanBroken: (): Promise<BrokenPostInfo[]> => ipcRenderer.invoke('post:scanBroken'),
   redownload: (awemeId: string): Promise<{ success: boolean; message: string }> =>
     ipcRenderer.invoke('post:redownload', awemeId),

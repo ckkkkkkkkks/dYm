@@ -79,13 +79,20 @@ export function findMediaFiles(
   return local
 }
 
-function pickCoverFile(files: readonly string[]): string | undefined {
-  const explicit = files.find((f) => f.includes('_cover.'))
-  if (explicit) return explicit
-  // 关闭下载原封面时，图集作品没有 _cover.*，回退取第一张图作为封面
+function listAlbumImages(files: readonly string[]): string[] {
   return files
     .filter((f) => /\.(webp|jpg|jpeg|png)$/i.test(f) && !f.includes('_cover'))
-    .sort()[0]
+    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
+}
+
+function pickCoverFile(files: readonly string[]): string | undefined {
+  // 图集作品存在本地图片时，直接以现存第一张图作封面：
+  // 1) 删掉第 1 张图后，封面自动变成剩余的第 1 张（原第 2 张），不会被残留的旧 *_cover.* 盖住
+  // 2) 关闭「下载原封面」时图集没有 *_cover.*，同样自动取首图
+  // 视频作品与「仅留封面」的云端清理目录里没有非 _cover 图片，走下方 *_cover.*
+  const albumImages = listAlbumImages(files)
+  if (albumImages.length > 0) return albumImages[0]
+  return files.find((f) => f.includes('_cover.'))
 }
 
 function readLocalMediaFiles(targetFolder: string, awemeType: number): MediaFiles | null {
@@ -97,9 +104,7 @@ function readLocalMediaFiles(targetFolder: string, awemeType: number): MediaFile
     const music = musicFile ? toUrlPath(join(targetFolder, musicFile)) : undefined
 
     if (awemeType === 68) {
-      const imageFiles = files
-        .filter((f) => /\.(webp|jpg|jpeg|png)$/i.test(f) && !f.includes('_cover'))
-        .sort()
+      const imageFiles = listAlbumImages(files)
       const videoFiles = files.filter((f) => /\.mp4$/i.test(f)).sort()
       const stripExt = (f: string): string => f.replace(/\.[^.]+$/, '')
       const extractIndex = (f: string): string | null => {

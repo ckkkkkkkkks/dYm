@@ -1,5 +1,5 @@
 import { ipcMain, shell } from 'electron'
-import { join } from 'path'
+import { join, resolve, sep } from 'path'
 import { existsSync, readdirSync, statSync, rmSync } from 'fs'
 import { cp, mkdir, readdir, rm, stat } from 'fs/promises'
 import {
@@ -23,7 +23,13 @@ import {
   type PostSortConfig
 } from '../database'
 import { deleteCloudCopy, forgetCloudCopy } from '../services/storage/lifecycle'
-import { findCoverFile, findMediaFiles, getDownloadPath } from '../services/media'
+import {
+  findCoverFile,
+  findMediaFiles,
+  fromUrlPath,
+  getDownloadPath,
+  resolvePostFolder
+} from '../services/media'
 import { assertFolderName, assertSecUid } from '../utils/path-segment'
 import { checkPostFileIntegrity, cleanupFailedDownload } from '../services/download/validator'
 
@@ -70,6 +76,64 @@ export function registerPostIpc(): void {
     const failure = await shell.openPath(target)
     if (failure) throw new Error(failure)
   })
+
+  ipcMain.handle(
+    'post:deleteAlbumImage',
+    async (
+      _event,
+      postId: number,
+      imageUrlPath: string,
+      videoUrlPath?: string | null
+    ): Promise<{ remainingImages: number; deletedPost: boolean }> => {
+      const post = getPostById(postId)
+      if (!post) throw new Error('作品记录不存在')
+      if (post.aweme_type !== 68) throw new Error('仅图集作品支持删除单张图片')
+
+      const folderPath = resolvePostFolder(post.sec_uid, post.folder_name)
+      if (!folderPath) throw new Error('本地作品目录不存在（云端图集暂不支持删除单张）')
+
+      const resolvedFolder = resolve(folderPath)
+      const targetImage = resolve(fromUrlPath(imageUrlPath))
+      if (!targetImage.startsWith(resolvedFolder + sep)) {
+        throw new Error('文件路径不在当前作品目录内')
+      }
+      if (!existsSync(targetImage)) {
+        throw new Error('图片文件不存在或已被删除')
+      }
+
+      await rm(targetImage, { force: true })
+
+      if (videoUrlPath) {
+        const targetVideo = resolve(fromUrlPath(videoUrlPath))
+        if (targetVideo.startsWith(resolvedFolder + sep) && existsSync(targetVideo)) {
+          await rm(targetVideo, { force: true })
+        }
+      }
+
+      fileSizeCache.delete(join(getDownloadPath(), post.sec_uid))
+
+      const remainingFiles = readdirSync(resolvedFolder)
+      const remainingImages = remainingFiles.filter(
+        (f) => /\.(webp|jpg|jpeg|png)$/i.test(f) && !f.includes('_cover')
+      )
+
+      if (remainingImages.length === 0) {
+        await rm(resolvedFolder, { recursive: true, force: true })
+        await deleteCloudCopy(post.aweme_id)
+        deletePost(postId)
+        return { remainingImages: 0, deletedPost: true }
+      }
+
+      // 清理残留的旧 *_cover.*（原首图副本），确保封面和磁盘文件与剩余图片保持一致
+      for (const file of remainingFiles) {
+        if (file.includes('_cover.')) {
+          await rm(join(resolvedFolder, file), { force: true })
+        }
+      }
+
+      return { remainingImages: remainingImages.length, deletedPost: false }
+    }
+  )
 
   // Files management IPC handlers
   ipcMain.handle(
