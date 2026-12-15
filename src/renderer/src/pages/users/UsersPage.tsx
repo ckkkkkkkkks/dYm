@@ -44,6 +44,7 @@ import { SYNC_CRON_PRESETS } from '@/lib/sync-presets'
 import { Badge } from '@/components/ui/badge'
 import { formatCompactNumber } from '@/lib/format'
 import {
+  RATING_BADGE_CLASSES,
   RATING_TIERS,
   normalizeRating,
   ratingRank,
@@ -231,6 +232,24 @@ export default function UsersPage() {
     })
     return unsubscribe
   }, [])
+
+  const ratingCounts = useMemo(() => {
+    const counts: Record<RatingFilter, number> = {
+      all: users.length,
+      S: 0,
+      A: 0,
+      B: 0,
+      C: 0,
+      D: 0,
+      unrated: 0
+    }
+    for (const user of users) {
+      const tier = normalizeRating(user.rating)
+      if (tier) counts[tier]++
+      else counts.unrated++
+    }
+    return counts
+  }, [users])
 
   const filteredUsers = useMemo(() => {
     let result = users
@@ -811,7 +830,52 @@ export default function UsersPage() {
             </div>
 
             {/* Filter Row */}
-            <div className="border-b border-[#E5E5E7] px-5 py-3 bg-[#F5F5F7]/60">
+            <div className="border-b border-[#E5E5E7] px-5 py-3 bg-[#F5F5F7]/60 space-y-2.5">
+              {/* 评级分布统计 & 一键筛选 */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs font-medium text-[#6E6E73] mr-1">评级分布</span>
+                <button
+                  type="button"
+                  onClick={() => setRatingFilter('all')}
+                  className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-xs transition-colors ${
+                    ratingFilter === 'all'
+                      ? 'border-[#1D1D1F] bg-[#1D1D1F] font-medium text-white'
+                      : 'border-[#E5E5E7] bg-white text-[#6E6E73] hover:bg-[#F2F2F4]'
+                  }`}
+                >
+                  <span>全部</span>
+                  <span className="font-mono text-[11px] opacity-80">{ratingCounts.all}</span>
+                </button>
+                {RATING_TIERS.map((tier) => {
+                  const active = ratingFilter === tier
+                  const palette = RATING_BADGE_CLASSES[tier]
+                  return (
+                    <button
+                      key={tier}
+                      type="button"
+                      onClick={() => setRatingFilter(active ? 'all' : tier)}
+                      className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors ${
+                        active ? palette.active : `${palette.badge} hover:opacity-85`
+                      }`}
+                    >
+                      <span className="font-mono font-semibold">{tier}</span>
+                      <span className="font-mono text-[11px] opacity-85">{ratingCounts[tier]}</span>
+                    </button>
+                  )
+                })}
+                <button
+                  type="button"
+                  onClick={() => setRatingFilter(ratingFilter === 'unrated' ? 'all' : 'unrated')}
+                  className={`inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-xs transition-colors ${
+                    ratingFilter === 'unrated'
+                      ? 'border-[#1D1D1F] bg-[#1D1D1F] font-medium text-white'
+                      : 'border-[#E5E5E7] bg-white text-[#6E6E73] hover:bg-[#F2F2F4]'
+                  }`}
+                >
+                  <span>未评级</span>
+                  <span className="font-mono text-[11px] opacity-80">{ratingCounts.unrated}</span>
+                </button>
+              </div>
               <div className="flex flex-wrap items-center gap-2">
                 <select
                   value={showInHomeFilter}

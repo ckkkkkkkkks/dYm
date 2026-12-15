@@ -53,6 +53,7 @@ export function parseTagFilters(params: URLSearchParams): TagPostFilters {
     minLevel: readNumber(params, 'minLevel'),
     maxLevel: readNumber(params, 'maxLevel'),
     rating: readRatingFilter(params),
+    directRatingOnly: params.get('directRating') === '1' || undefined,
     keyword: params.get('q') || undefined,
     sort: (params.get('sort') as TagPostSort | null) || 'downloaded'
   }
@@ -68,6 +69,7 @@ export function countActiveFilters(f: TagPostFilters): number {
     (f.scenes?.length || 0) +
     (f.minLevel !== undefined || f.maxLevel !== undefined ? 1 : 0) +
     (f.rating && f.rating !== 'all' ? 1 : 0) +
+    (f.directRatingOnly ? 1 : 0) +
     (f.keyword ? 1 : 0)
   )
 }

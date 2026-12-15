@@ -71,6 +71,7 @@ export default function BrowsePrototype(): React.JSX.Element {
   const [showAllTags, setShowAllTags] = useState(false)
   const [levels, setLevels] = useState<[number, number]>([0, 10])
   const [ratingFilter, setRatingFilter] = useState<RatingFilter>('all')
+  const [directRatingOnly, setDirectRatingOnly] = useState(false)
   const [analyzedOnly, setAnalyzedOnly] = useState(false)
   const [sort, setSort] = useState<PostSortConfig>(() => getInitialSort('home_post_sort'))
   const [webOrigin, setWebOrigin] = useState('')
@@ -90,10 +91,11 @@ export default function BrowsePrototype(): React.JSX.Element {
       minContentLevel: levels[0] > 0 ? levels[0] : undefined,
       maxContentLevel: levels[1] < 10 ? levels[1] : undefined,
       rating: ratingFilter !== 'all' ? ratingFilter : undefined,
+      directRatingOnly: directRatingOnly || undefined,
       analyzedOnly: analyzedOnly || undefined,
       keyword: debouncedSearch || undefined
     }),
-    [author, selectedTags, levels, ratingFilter, analyzedOnly, debouncedSearch]
+    [author, selectedTags, levels, ratingFilter, directRatingOnly, analyzedOnly, debouncedSearch]
   )
 
   const loadPosts = useCallback(
@@ -223,6 +225,7 @@ export default function BrowsePrototype(): React.JSX.Element {
     setSelectedTags([])
     setLevels([0, 10])
     setRatingFilter('all')
+    setDirectRatingOnly(false)
     setAnalyzedOnly(false)
   }
   const handleSetPostRating = useCallback(
@@ -269,6 +272,7 @@ export default function BrowsePrototype(): React.JSX.Element {
     levels[0] > 0 ||
     levels[1] < 10 ||
     ratingFilter !== 'all' ||
+    directRatingOnly ||
     analyzedOnly
   )
   const authorName = author
@@ -462,6 +466,17 @@ export default function BrowsePrototype(): React.JSX.Element {
                 未评
               </button>
             </div>
+            <button
+              onClick={() => setDirectRatingOnly((v) => !v)}
+              title="开启后仅筛选作品自身单独打过分的精选视频，不含从创作者继承的评级"
+              className={`h-7 rounded-[6px] border px-2 text-[11px] font-medium transition-colors ${
+                directRatingOnly
+                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              仅单条精评
+            </button>
           </div>
           <div className="h-5 w-px bg-[var(--border)]" />
           <button
@@ -839,7 +854,11 @@ function BrowseCard({
               <span className="min-w-0 flex-1 truncate text-[11px] text-[var(--text-secondary)]">
                 @{post.nickname || post.sec_uid}
               </span>
-              <RatingBadge rating={post.rating} size="xs" />
+              <RatingBadge
+                rating={post.rating || post.author_rating}
+                inherited={!post.rating && Boolean(post.author_rating)}
+                size="xs"
+              />
               {pill && (
                 <span
                   className={`flex h-4 shrink-0 items-center gap-0.5 rounded px-1 text-[10px] font-semibold ${pill}`}
@@ -922,7 +941,12 @@ function BrowseCard({
         </ContextMenuItem>
         <ContextMenuSeparator className="bg-[var(--border)]" />
         <div className="px-2 py-1.5" onClick={(event) => event.stopPropagation()}>
-          <p className="mb-1 text-[11px] text-[var(--text-tertiary)]">手动评级</p>
+          <p className="mb-1 text-[11px] text-[var(--text-tertiary)]">
+            手动评级
+            {!post.rating && post.author_rating
+              ? `（当前继承创作者 ${post.author_rating} 级）`
+              : ''}
+          </p>
           <RatingPicker
             value={post.rating}
             onChange={(rating) => onRate(post.id, rating)}

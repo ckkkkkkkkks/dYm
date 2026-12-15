@@ -78,6 +78,7 @@ export default function TagWorkbenchPrototype(): React.JSX.Element {
   const categories = readList(params, 'cat')
   const scenes = readList(params, 'scene')
   const ratingFilter: RatingFilter = filters.rating || 'all'
+  const directRatingOnly = Boolean(filters.directRatingOnly)
   const sort = (params.get('sort') as TagPostSort | null) || 'downloaded'
   const activeCount = countActiveFilters(filters)
   const [search, setSearch] = useState(params.get('q') || '')
@@ -486,6 +487,18 @@ export default function TagWorkbenchPrototype(): React.JSX.Element {
                   未评级
                 </button>
               </div>
+              <button
+                onClick={() => patch({ directRating: directRatingOnly ? undefined : '1' })}
+                title="开启后仅显示作品自身单独评过级的视频，不含创作者继承评级"
+                className={`mt-2 flex w-full items-center justify-between rounded-md border px-2 py-1 text-[11px] transition-colors ${
+                  directRatingOnly
+                    ? 'border-[#0A84FF] bg-[#E8F0FE] font-medium text-[#0A84FF]'
+                    : 'border-[#E5E5E7] bg-white text-[#6E6E73] hover:bg-[#F2F2F4]'
+                }`}
+              >
+                <span>仅看单条精评</span>
+                <span>{directRatingOnly ? '开' : '关'}</span>
+              </button>
             </section>
             <section>
               <p className="mb-2 text-xs font-medium text-[#6E6E73]">AI 内容评级</p>
@@ -587,6 +600,9 @@ export default function TagWorkbenchPrototype(): React.JSX.Element {
                   onRemove={() => patch({ rating: undefined })}
                 />
               )}
+              {directRatingOnly && (
+                <Chip label="仅单条精评" onRemove={() => patch({ directRating: undefined })} />
+              )}
             </span>
             {activeCount > 0 && (
               <button onClick={clearFilters} className="text-xs text-[#0A84FF]">
@@ -618,7 +634,11 @@ export default function TagWorkbenchPrototype(): React.JSX.Element {
                     <span className="flex-1 truncate text-xs">
                       {post.caption || post.desc || '无标题'}
                     </span>
-                    <RatingBadge rating={post.rating} size="xs" />
+                    <RatingBadge
+                      rating={post.rating || post.author_rating}
+                      inherited={!post.rating && Boolean(post.author_rating)}
+                      size="xs"
+                    />
                     <span className="text-[10px] text-[#8E8E93]">{post.nickname}</span>
                     <span className="text-[10px]">{tagsOf(post).label}</span>
                   </button>
@@ -675,7 +695,11 @@ export default function TagWorkbenchPrototype(): React.JSX.Element {
                         <p className="truncate text-[9px] text-[#8E8E93]">
                           @{post.nickname || post.sec_uid}
                         </p>
-                        <RatingBadge rating={post.rating} size="xs" />
+                        <RatingBadge
+                          rating={post.rating || post.author_rating}
+                          inherited={!post.rating && Boolean(post.author_rating)}
+                          size="xs"
+                        />
                       </div>
                       <div className="mt-1 flex gap-1 overflow-hidden">
                         {getMergedTags(post)
@@ -803,7 +827,12 @@ export default function TagWorkbenchPrototype(): React.JSX.Element {
                     {detailPost.analysis_scene || '暂无'}
                   </div>
                   <div className="space-y-1.5">
-                    <span className="text-[#8E8E93]">手动评级</span>
+                    <span className="text-[#8E8E93]">
+                      手动评级
+                      {!detailPost.rating && detailPost.author_rating
+                        ? `（继承创作者 ${detailPost.author_rating} 级）`
+                        : ''}
+                    </span>
                     <div>
                       <RatingPicker
                         value={detailPost.rating}

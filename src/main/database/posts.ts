@@ -37,6 +37,8 @@ export interface DbPost {
   analysis_model: string | null
   // 手动评级：'' | 'S' | 'A' | 'B' | 'C' | 'D'
   rating: string | null
+  /** 创作者的手动评级（列表查询附带，作品未单独评级时继承展示） */
+  author_rating?: string | null
 }
 
 export interface CreatePostInput {
@@ -181,6 +183,8 @@ export interface PostFilters {
   minContentLevel?: number
   maxContentLevel?: number
   rating?: RatingFilter
+  /** 仅匹配作品自身的手动评级，不计入从创作者继承的评级 */
+  directRatingOnly?: boolean
   analyzedOnly?: boolean
   keyword?: string
   /** 管理端要看到全部作者，不受「首页显示」限制 */
@@ -199,13 +203,17 @@ export interface PostSortConfig {
   order: 'ASC' | 'DESC'
 }
 
+/** 作品有效评级：作品自身评级优先，未单独评级时继承创作者的评级 */
+const EFFECTIVE_POST_RATING_SQL =
+  "COALESCE(NULLIF(posts.rating, ''), NULLIF((SELECT u.rating FROM users u WHERE u.sec_uid = posts.sec_uid), ''))"
+
 // 白名单映射，避免 ORDER BY 注入
 const SORT_COLUMNS: Record<PostSortField, string> = {
   create_time: 'create_time',
   downloaded_at: 'downloaded_at',
   analyzed_at: 'analyzed_at',
   analysis_content_level: 'analysis_content_level',
-  rating: ratingRankSql('rating')
+  rating: ratingRankSql(EFFECTIVE_POST_RATING_SQL)
 }
 
 function buildOrderBy(sort?: PostSortConfig): string {
@@ -285,16 +293,21 @@ export function getAllPosts(
     params.push(filters.maxContentLevel)
   }
 
+  const ratingExpr = filters?.directRatingOnly
+    ? "NULLIF(posts.rating, '')"
+    : EFFECTIVE_POST_RATING_SQL
   if (filters?.rating && filters.rating !== 'all') {
     if (filters.rating === 'unrated') {
-      conditions.push("(rating IS NULL OR rating = '')")
+      conditions.push(`${ratingExpr} IS NULL`)
     } else {
       const normalized = normalizeRating(filters.rating)
       if (normalized) {
-        conditions.push('rating = ?')
+        conditions.push(`${ratingExpr} = ?`)
         params.push(normalized)
       }
     }
+  } else if (filters?.directRatingOnly) {
+    conditions.push("posts.rating IS NOT NULL AND posts.rating != ''")
   }
 
   if (filters?.analyzedOnly) {
@@ -317,7 +330,10 @@ export function getAllPosts(
   const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : ''
 
   const rows = database
-    .prepare(`SELECT * FROM posts ${whereClause} ${buildOrderBy(sort)} LIMIT ? OFFSET ?`)
+    .prepare(
+      `SELECT posts.*, COALESCE((SELECT u.rating FROM users u WHERE u.sec_uid = posts.sec_uid), '') AS author_rating
+       FROM posts ${whereClause} ${buildOrderBy(sort)} LIMIT ? OFFSET ?`
+    )
     .all(...params, pageSize, offset) as DbPost[]
 
   const countRow = database

@@ -557,12 +557,16 @@ const TAG_STATUS_SQL: Record<Exclude<TagStatusFilter, 'all'>, string> = {
 
 export type TagPostSort = 'downloaded' | 'published' | 'analyzed' | 'level' | 'rating'
 
+/** 作品有效评级：作品自身评级优先，未单独评级时继承创作者的评级 */
+const EFFECTIVE_TAG_POST_RATING_SQL =
+  "COALESCE(NULLIF(posts.rating, ''), NULLIF((SELECT u.rating FROM users u WHERE u.sec_uid = posts.sec_uid), ''))"
+
 const TAG_SORT_SQL: Record<TagPostSort, string> = {
   downloaded: 'downloaded_at DESC',
   published: 'create_time DESC',
   analyzed: 'analyzed_at DESC',
   level: 'analysis_content_level DESC',
-  rating: `${ratingRankSql('rating')} DESC`
+  rating: `${ratingRankSql(EFFECTIVE_TAG_POST_RATING_SQL)} DESC`
 }
 
 export interface TagPostFilters {
@@ -577,6 +581,8 @@ export interface TagPostFilters {
   minLevel?: number
   maxLevel?: number
   rating?: RatingFilter
+  /** 仅匹配作品自身的手动评级，不计入从创作者继承的评级 */
+  directRatingOnly?: boolean
   sort?: TagPostSort
 }
 
@@ -661,15 +667,22 @@ function buildTagWhere(
     }
   }
 
-  if (!skip.has('rating') && filters?.rating && filters.rating !== 'all') {
-    if (filters.rating === 'unrated') {
-      conditions.push("(posts.rating IS NULL OR posts.rating = '')")
-    } else {
-      const normalized = normalizeRating(filters.rating)
-      if (normalized) {
-        conditions.push('posts.rating = ?')
-        params.push(normalized)
+  if (!skip.has('rating')) {
+    const ratingExpr = filters?.directRatingOnly
+      ? "NULLIF(posts.rating, '')"
+      : EFFECTIVE_TAG_POST_RATING_SQL
+    if (filters?.rating && filters.rating !== 'all') {
+      if (filters.rating === 'unrated') {
+        conditions.push(`${ratingExpr} IS NULL`)
+      } else {
+        const normalized = normalizeRating(filters.rating)
+        if (normalized) {
+          conditions.push(`${ratingExpr} = ?`)
+          params.push(normalized)
+        }
       }
+    } else if (filters?.directRatingOnly) {
+      conditions.push("posts.rating IS NOT NULL AND posts.rating != ''")
     }
   }
 
@@ -697,7 +710,10 @@ export function queryPostsForTags(
   const { clause, params } = buildTagWhere(filters)
   const orderBy = TAG_SORT_SQL[filters?.sort || 'downloaded']
   const posts = database
-    .prepare(`SELECT * FROM posts ${clause} ORDER BY ${orderBy} NULLS LAST LIMIT ? OFFSET ?`)
+    .prepare(
+      `SELECT posts.*, COALESCE((SELECT u.rating FROM users u WHERE u.sec_uid = posts.sec_uid), '') AS author_rating
+       FROM posts ${clause} ORDER BY ${orderBy} NULLS LAST LIMIT ? OFFSET ?`
+    )
     .all(...params, pageSize, offset) as DbPost[]
   const countRow = database
     .prepare(`SELECT COUNT(*) as count FROM posts ${clause}`)

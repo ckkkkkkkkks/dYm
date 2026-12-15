@@ -9,10 +9,12 @@ import { cn } from '@/lib/utils'
 
 export function RatingBadge({
   rating,
+  inherited = false,
   size = 'sm',
   className
 }: {
   rating?: string | null
+  inherited?: boolean
   size?: 'xs' | 'sm' | 'md'
   className?: string
 }): React.JSX.Element | null {
@@ -31,10 +33,11 @@ export function RatingBadge({
       className={cn(
         'inline-flex shrink-0 items-center justify-center rounded border font-mono font-semibold leading-none',
         style.badge,
+        inherited ? 'border-dashed opacity-80' : '',
         sizeClass,
         className
       )}
-      title={`手动评级：${tier} 级`}
+      title={inherited ? `继承自创作者评级：${tier} 级` : `手动评级：${tier} 级`}
     >
       {tier}
     </span>

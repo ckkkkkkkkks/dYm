@@ -469,6 +469,7 @@ declare global {
     analysis_raw: string | null
     analysis_model: string | null
     rating: string | null
+    author_rating?: string | null
   }
 
   interface MediaFiles {
@@ -493,6 +494,7 @@ declare global {
     minContentLevel?: number
     maxContentLevel?: number
     rating?: RatingFilter
+    directRatingOnly?: boolean
     analyzedOnly?: boolean
     keyword?: string
   }
@@ -680,6 +682,7 @@ declare global {
     minLevel?: number
     maxLevel?: number
     rating?: RatingFilter
+    directRatingOnly?: boolean
     sort?: TagPostSort
   }
 
