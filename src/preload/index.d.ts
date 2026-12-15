@@ -692,6 +692,7 @@ declare global {
     categories: TagCategoryItem[]
     scenes: { scene: string; count: number }[]
     statusCounts: Record<Exclude<TagStatusFilter, 'all'>, number>
+    ratingCounts?: Record<Exclude<RatingFilter, 'all'>, number>
     total: number
   }
 

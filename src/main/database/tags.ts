@@ -737,6 +737,7 @@ export interface TagFilterFacets {
   categories: TagCategoryItem[]
   scenes: { scene: string; count: number }[]
   statusCounts: Record<Exclude<TagStatusFilter, 'all'>, number>
+  ratingCounts?: Record<Exclude<RatingFilter, 'all'>, number>
   total: number
 }
 
@@ -801,6 +802,23 @@ export function getTagFilterFacets(filters?: TagPostFilters): TagFilterFacets {
     number
   >
 
+  const ratingScope = buildTagWhere(filters, ['rating'])
+  const ratingExpr = filters?.directRatingOnly
+    ? "NULLIF(posts.rating, '')"
+    : EFFECTIVE_TAG_POST_RATING_SQL
+  const ratingRow = database
+    .prepare(
+      `SELECT
+         SUM(CASE WHEN ${ratingExpr} = 'S' THEN 1 ELSE 0 END) as S,
+         SUM(CASE WHEN ${ratingExpr} = 'A' THEN 1 ELSE 0 END) as A,
+         SUM(CASE WHEN ${ratingExpr} = 'B' THEN 1 ELSE 0 END) as B,
+         SUM(CASE WHEN ${ratingExpr} = 'C' THEN 1 ELSE 0 END) as C,
+         SUM(CASE WHEN ${ratingExpr} = 'D' THEN 1 ELSE 0 END) as D,
+         SUM(CASE WHEN ${ratingExpr} IS NULL THEN 1 ELSE 0 END) as unrated
+       FROM posts ${ratingScope.clause}`
+    )
+    .get(...ratingScope.params) as Record<Exclude<RatingFilter, 'all'>, number | null>
+
   return {
     users,
     tags,
@@ -812,6 +830,14 @@ export function getTagFilterFacets(filters?: TagPostFilters): TagFilterFacets {
       ai: statusRow.ai || 0,
       manual: statusRow.manual || 0,
       both: statusRow.both || 0
+    },
+    ratingCounts: {
+      S: ratingRow?.S || 0,
+      A: ratingRow?.A || 0,
+      B: ratingRow?.B || 0,
+      C: ratingRow?.C || 0,
+      D: ratingRow?.D || 0,
+      unrated: ratingRow?.unrated || 0
     },
     total: statusRow.total || 0
   }

@@ -270,6 +270,7 @@ export default function TagWorkbenchPrototype(): React.JSX.Element {
       setPosts((current) =>
         current.map((post) => (post.id === postId ? { ...post, rating } : post))
       )
+      void window.api.tag.getFilterFacets(filters).then(setFacets).catch(() => {})
       toast.success(rating ? `已设为 ${rating} 级` : '已清除评级')
     } catch (error) {
       toast.error(`更新评级失败：${(error as Error).message}`)
@@ -283,6 +284,7 @@ export default function TagWorkbenchPrototype(): React.JSX.Element {
       setPosts((current) =>
         current.map((post) => (idSet.has(post.id) ? { ...post, rating } : post))
       )
+      void window.api.tag.getFilterFacets(filters).then(setFacets).catch(() => {})
       toast.success(
         rating
           ? `已将 ${selectedIds.length} 个视频设为 ${rating} 级`
@@ -347,6 +349,60 @@ export default function TagWorkbenchPrototype(): React.JSX.Element {
                 </button>
               </span>
             </div>
+            <section>
+              <p className="mb-1.5 text-xs font-medium text-[#6E6E73]">手动评级</p>
+              <div className="grid grid-cols-3 gap-1">
+                {RATING_TIERS.map((tier) => {
+                  const active = ratingFilter === tier
+                  const count = facets.ratingCounts?.[tier]
+                  return (
+                    <button
+                      key={tier}
+                      onClick={() => patch({ rating: active ? undefined : tier })}
+                      className={`flex h-7 items-center justify-between rounded-md border px-2 text-xs font-medium transition-colors ${
+                        active
+                          ? RATING_BADGE_CLASSES[tier].active
+                          : `${RATING_BADGE_CLASSES[tier].badge} hover:opacity-85`
+                      }`}
+                    >
+                      <span className="font-mono font-semibold">{tier}</span>
+                      {count !== undefined && (
+                        <span className="font-mono text-[10px] opacity-85">{count}</span>
+                      )}
+                    </button>
+                  )
+                })}
+                <button
+                  onClick={() =>
+                    patch({ rating: ratingFilter === 'unrated' ? undefined : 'unrated' })
+                  }
+                  className={`flex h-7 items-center justify-between rounded-md border px-1.5 text-[11px] transition-colors ${
+                    ratingFilter === 'unrated'
+                      ? 'border-[#1D1D1F] bg-[#1D1D1F] text-white'
+                      : 'border-[#E5E5E7] bg-white text-[#6E6E73] hover:bg-[#F2F2F4]'
+                  }`}
+                >
+                  <span>未评</span>
+                  {facets.ratingCounts && (
+                    <span className="font-mono text-[10px] opacity-80">
+                      {facets.ratingCounts.unrated}
+                    </span>
+                  )}
+                </button>
+              </div>
+              <button
+                onClick={() => patch({ directRating: directRatingOnly ? undefined : '1' })}
+                title="开启后仅显示作品自身单独评过级的视频，不含创作者继承评级"
+                className={`mt-1.5 flex w-full items-center justify-between rounded-md border px-2 py-1 text-[11px] transition-colors ${
+                  directRatingOnly
+                    ? 'border-[#0A84FF] bg-[#E8F0FE] font-medium text-[#0A84FF]'
+                    : 'border-[#E5E5E7] bg-white text-[#6E6E73] hover:bg-[#F2F2F4]'
+                }`}
+              >
+                <span>仅看单条精评</span>
+                <span>{directRatingOnly ? '开' : '关'}</span>
+              </button>
+            </section>
             <section>
               <p className="mb-1 text-xs font-medium text-[#6E6E73]">标注状态</p>
               {statusOptions.map((item) => (
@@ -454,51 +510,6 @@ export default function TagWorkbenchPrototype(): React.JSX.Element {
                   </button>
                 ))}
               </div>
-            </section>
-            <section>
-              <p className="mb-2 text-xs font-medium text-[#6E6E73]">手动评级</p>
-              <div className="flex flex-wrap gap-1">
-                {RATING_TIERS.map((tier) => {
-                  const active = ratingFilter === tier
-                  return (
-                    <button
-                      key={tier}
-                      onClick={() => patch({ rating: active ? undefined : tier })}
-                      className={`h-7 min-w-[30px] rounded-md border px-2 font-mono text-xs font-semibold transition-colors ${
-                        active
-                          ? RATING_BADGE_CLASSES[tier].active
-                          : 'border-[#E5E5E7] bg-white text-[#6E6E73] hover:bg-[#F2F2F4]'
-                      }`}
-                    >
-                      {tier}
-                    </button>
-                  )
-                })}
-                <button
-                  onClick={() =>
-                    patch({ rating: ratingFilter === 'unrated' ? undefined : 'unrated' })
-                  }
-                  className={`h-7 rounded-md border px-2 text-xs transition-colors ${
-                    ratingFilter === 'unrated'
-                      ? 'border-[#1D1D1F] bg-[#1D1D1F] text-white'
-                      : 'border-[#E5E5E7] bg-white text-[#6E6E73] hover:bg-[#F2F2F4]'
-                  }`}
-                >
-                  未评级
-                </button>
-              </div>
-              <button
-                onClick={() => patch({ directRating: directRatingOnly ? undefined : '1' })}
-                title="开启后仅显示作品自身单独评过级的视频，不含创作者继承评级"
-                className={`mt-2 flex w-full items-center justify-between rounded-md border px-2 py-1 text-[11px] transition-colors ${
-                  directRatingOnly
-                    ? 'border-[#0A84FF] bg-[#E8F0FE] font-medium text-[#0A84FF]'
-                    : 'border-[#E5E5E7] bg-white text-[#6E6E73] hover:bg-[#F2F2F4]'
-                }`}
-              >
-                <span>仅看单条精评</span>
-                <span>{directRatingOnly ? '开' : '关'}</span>
-              </button>
             </section>
             <section>
               <p className="mb-2 text-xs font-medium text-[#6E6E73]">AI 内容评级</p>
@@ -677,13 +688,23 @@ export default function TagWorkbenchPrototype(): React.JSX.Element {
                         >
                           {tag.label}
                         </span>
-                        <span className="absolute right-1 top-1 grid h-4 w-4 place-items-center rounded-full bg-white">
-                          {selected.has(post.id) ? (
-                            <Check size={12} className="text-[#0A84FF]" />
-                          ) : selectMode ? (
-                            <i className="h-2 w-2 rounded-full border" />
-                          ) : null}
-                        </span>
+                        {selectMode ? (
+                          <span className="absolute right-1 top-1 grid h-4 w-4 place-items-center rounded-full bg-white">
+                            {selected.has(post.id) ? (
+                              <Check size={12} className="text-[#0A84FF]" />
+                            ) : (
+                              <i className="h-2 w-2 rounded-full border" />
+                            )}
+                          </span>
+                        ) : (
+                          <span className="absolute right-1 top-1">
+                            <RatingBadge
+                              rating={post.rating || post.author_rating}
+                              inherited={!post.rating && Boolean(post.author_rating)}
+                              size="xs"
+                            />
+                          </span>
+                        )}
                         <span className="absolute bottom-1 right-1 rounded bg-black/65 px-1 text-[9px] text-white">
                           {post.aweme_type === 68 ? '图集' : durationLabel(post.duration) || '视频'}
                         </span>
@@ -800,6 +821,20 @@ export default function TagWorkbenchPrototype(): React.JSX.Element {
                       : ''}
                   </p>
                 </section>
+                <section className="rounded-lg border border-[#E5E5E7] bg-[#F9F9FB] p-2.5 space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-medium text-[#1D1D1F]">手动评级</span>
+                    {!detailPost.rating && detailPost.author_rating && (
+                      <span className="text-[10px] text-[#6E6E73]">
+                        继承创作者 {detailPost.author_rating} 级
+                      </span>
+                    )}
+                  </div>
+                  <RatingPicker
+                    value={detailPost.rating}
+                    onChange={(rating) => void setPostRating(detailPost.id, rating)}
+                  />
+                </section>
                 {detailPost.analysis_summary && (
                   <section>
                     <p className="mb-1 flex items-center gap-1 text-xs font-medium">
@@ -825,20 +860,6 @@ export default function TagWorkbenchPrototype(): React.JSX.Element {
                   <div className="flex gap-2">
                     <span className="text-[#8E8E93]">场景</span>
                     {detailPost.analysis_scene || '暂无'}
-                  </div>
-                  <div className="space-y-1.5">
-                    <span className="text-[#8E8E93]">
-                      手动评级
-                      {!detailPost.rating && detailPost.author_rating
-                        ? `（继承创作者 ${detailPost.author_rating} 级）`
-                        : ''}
-                    </span>
-                    <div>
-                      <RatingPicker
-                        value={detailPost.rating}
-                        onChange={(rating) => void setPostRating(detailPost.id, rating)}
-                      />
-                    </div>
                   </div>
                   <div className="flex items-center gap-2">
                     <span className="text-[#8E8E93]">AI 内容评级</span>
