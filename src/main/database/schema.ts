@@ -262,7 +262,10 @@ export function initDatabase(): void {
     { key: 'collect_sync_cron', value: '*/30 * * * *' },
     // 直播录制
     { key: 'live_output_path', value: '' },
-    { key: 'live_max_duration', value: '0' }
+    { key: 'live_max_duration', value: '0' },
+    // 视频帧作为封面（不下载抖音原封面）
+    { key: 'use_video_frame_cover', value: 'false' },
+    { key: 'video_cover_frame_seconds', value: '1' }
   ]
 
   const insertStmt = database.prepare(`

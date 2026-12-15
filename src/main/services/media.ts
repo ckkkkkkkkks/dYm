@@ -79,10 +79,19 @@ export function findMediaFiles(
   return local
 }
 
+function pickCoverFile(files: readonly string[]): string | undefined {
+  const explicit = files.find((f) => f.includes('_cover.'))
+  if (explicit) return explicit
+  // 关闭下载原封面时，图集作品没有 _cover.*，回退取第一张图作为封面
+  return files
+    .filter((f) => /\.(webp|jpg|jpeg|png)$/i.test(f) && !f.includes('_cover'))
+    .sort()[0]
+}
+
 function readLocalMediaFiles(targetFolder: string, awemeType: number): MediaFiles | null {
   try {
     const files = readdirSync(targetFolder)
-    const coverFile = files.find((f) => f.includes('_cover.'))
+    const coverFile = pickCoverFile(files)
     const cover = coverFile ? toUrlPath(join(targetFolder, coverFile)) : undefined
     const musicFile = files.find((f) => /\.(mp3|m4a|aac|wav|ogg)$/i.test(f))
     const music = musicFile ? toUrlPath(join(targetFolder, musicFile)) : undefined
@@ -166,7 +175,7 @@ export function findCoverFile(secUid: string, folderName: string): string | null
     // 首页一页里几十个「无封面」作品会让主线程卡秒级
     try {
       const files = readdirSync(exactPath)
-      const coverFile = files.find((f) => f.includes('_cover.'))
+      const coverFile = pickCoverFile(files)
       return coverFile ? toUrlPath(join(exactPath, coverFile)) : null
     } catch {
       return null
@@ -180,7 +189,7 @@ export function findCoverFile(secUid: string, folderName: string): string | null
       if (folder.endsWith(folderName) || folder.includes(`_${folderName}`)) {
         const folderPath = join(basePath, folder)
         const files = readdirSync(folderPath)
-        const coverFile = files.find((f) => f.includes('_cover.'))
+        const coverFile = pickCoverFile(files)
         if (coverFile) return toUrlPath(join(folderPath, coverFile))
       }
     }

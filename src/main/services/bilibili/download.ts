@@ -8,6 +8,7 @@ import { net } from 'electron'
 import { createPost, getPostByAwemeId, getSetting, type DbUser } from '../../database'
 import { getDownloadPath } from '../media'
 import { emitPostDownloaded } from '../scripts/emit'
+import { isVideoFrameCoverEnabled, maybeExtractVideoFrameCover } from '../download/video-cover'
 import { isBackfillLimitMode } from '../download/limit-mode'
 import { ffmpegPath } from '../../utils/ffmpeg-path'
 import { runWithConcurrency } from '../../utils/concurrency'
@@ -184,7 +185,10 @@ async function downloadOneVideo(
       const saved = await downloadPage(detail, page, settings, folder, pages.length === 1)
       producedVideo = producedVideo || saved
     }
-    if (settings.downloadCover && detail.pic) {
+    const useFrameCover = isVideoFrameCoverEnabled() && producedVideo
+    if (useFrameCover) {
+      await maybeExtractVideoFrameCover(folder, safeName(bvid), 0)
+    } else if (settings.downloadCover && detail.pic) {
       try {
         await downloadAsset(
           detail.pic,

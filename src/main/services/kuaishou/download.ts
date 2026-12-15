@@ -4,6 +4,7 @@ import { KuaishouDownloader, type KuaishouDownloadResult, type KuaishouWork } fr
 import { createPost, getPostByAwemeId, getSetting, type DbUser } from '../../database'
 import { getDownloadPath } from '../media'
 import { emitPostDownloaded } from '../scripts/emit'
+import { maybeExtractVideoFrameCover } from '../download/video-cover'
 import { isBackfillLimitMode } from '../download/limit-mode'
 import { runWithConcurrency } from '../../utils/concurrency'
 import { kuaishouAwemeId } from '../../../shared/platforms'
@@ -172,6 +173,7 @@ export async function downloadKuaishouWork(
       throw new Error(failed?.error || `没有可用的作品地址：${work.workId}`)
     }
     for (const item of results) renameToConvention(work.workId, item)
+    await maybeExtractVideoFrameCover(folder, work.workId, work.workType === 'image' ? 68 : 0)
     const post = createPost({
       aweme_id: awemeId,
       user_id: user.id,

@@ -43,6 +43,8 @@ export default function SystemPage() {
   const [convertToJpg, setConvertToJpg] = useState(false)
   const [downloadPostOnAddUser, setDownloadPostOnAddUser] = useState(true)
   const [jingxuanVideo, setJingxuanVideo] = useState(false)
+  const [useVideoFrameCover, setUseVideoFrameCover] = useState(false)
+  const [videoCoverFrameSeconds, setVideoCoverFrameSeconds] = useState('1')
   const originalDownloadPath = useRef('')
 
   // 迁移
@@ -123,6 +125,8 @@ export default function SystemPage() {
       setConvertToJpg(settings.convert_images_to_jpg === 'true')
       setDownloadPostOnAddUser(settings.download_post_on_add_user !== 'false')
       setJingxuanVideo(settings.jingxuan_video_download === 'true')
+      setUseVideoFrameCover(settings.use_video_frame_cover === 'true')
+      setVideoCoverFrameSeconds(settings.video_cover_frame_seconds ?? '1')
       setCollectEnabled(settings.collect_sync_enabled === 'true')
       setCollectBaseUrl(settings.collect_sync_base_url || 'https://dymserver.everless.app')
       setCollectToken(settings.collect_sync_token || '')
@@ -308,6 +312,14 @@ export default function SystemPage() {
       downloadPostOnAddUser ? 'true' : 'false'
     )
     await window.api.settings.set('jingxuan_video_download', jingxuanVideo ? 'true' : 'false')
+    const parsedFrameSeconds = Number(videoCoverFrameSeconds)
+    const normalizedFrameSeconds =
+      Number.isFinite(parsedFrameSeconds) && parsedFrameSeconds >= 0
+        ? String(Math.min(600, parsedFrameSeconds))
+        : '1'
+    setVideoCoverFrameSeconds(normalizedFrameSeconds)
+    await window.api.settings.set('use_video_frame_cover', useVideoFrameCover ? 'true' : 'false')
+    await window.api.settings.set('video_cover_frame_seconds', normalizedFrameSeconds)
     originalDownloadPath.current = downloadPath
     toast.success('下载设置已保存')
   }
@@ -779,6 +791,77 @@ export default function SystemPage() {
                             }`}
                           />
                         </button>
+                      </div>
+                      {/* Extract video frame as cover instead of downloading platform cover */}
+                      <div className="py-4 space-y-3">
+                        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+                          <div>
+                            <p className="text-sm text-[#1D1D1F]">
+                              使用视频画面作为封面（不下载原封面）
+                            </p>
+                            <p className="text-xs text-[#A1A1A6] mt-1">
+                              开启后，新下载的视频不下载平台原封面，自动用内置 FFmpeg
+                              从视频中截取一帧作为封面；图文作品自动保留首图作为封面
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setUseVideoFrameCover(!useVideoFrameCover)}
+                            className={`relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors ${
+                              useVideoFrameCover ? 'bg-[#0A84FF]' : 'bg-[#D1D1D6]'
+                            }`}
+                          >
+                            <span
+                              className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                                useVideoFrameCover ? 'translate-x-[22px]' : 'translate-x-0.5'
+                              }`}
+                            />
+                          </button>
+                        </div>
+                        {useVideoFrameCover && (
+                          <div className="flex flex-col gap-3 rounded-xl bg-[#F5F5F7] px-4 py-3 md:flex-row md:items-center md:justify-between">
+                            <div>
+                              <p className="text-sm text-[#1D1D1F]">抽帧时间点（秒）</p>
+                              <p className="text-xs text-[#86868B] mt-0.5">
+                                0 表示第 0 秒首帧，1 秒可避开片头黑屏；超过视频时长时自动回退到 0
+                                秒首帧
+                              </p>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              {[
+                                { label: '0s 首帧', value: '0' },
+                                { label: '0.5s', value: '0.5' },
+                                { label: '1s', value: '1' },
+                                { label: '2s', value: '2' }
+                              ].map((preset) => (
+                                <button
+                                  key={preset.value}
+                                  type="button"
+                                  onClick={() => setVideoCoverFrameSeconds(preset.value)}
+                                  className={`h-8 px-2.5 rounded-lg text-xs font-medium transition-colors ${
+                                    videoCoverFrameSeconds === preset.value
+                                      ? 'bg-[#0A84FF] text-white'
+                                      : 'bg-white text-[#1D1D1F] border border-[#E5E5E7] hover:bg-[#EBEBF0]'
+                                  }`}
+                                >
+                                  {preset.label}
+                                </button>
+                              ))}
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={600}
+                                  step="0.5"
+                                  value={videoCoverFrameSeconds}
+                                  onChange={(e) => setVideoCoverFrameSeconds(e.target.value)}
+                                  className="w-20 h-8 px-2.5 rounded-lg bg-white border border-[#E5E5E7] text-sm text-[#1D1D1F] focus:outline-none focus:border-[#0A84FF]"
+                                />
+                                <span className="text-xs text-[#86868B]">秒</span>
+                              </div>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     </div>
 

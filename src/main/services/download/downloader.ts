@@ -17,6 +17,7 @@ import {
   type DbUser
 } from '../../database'
 import { validateDownloadFolder, cleanupFailedDownload, expectsMusic } from './validator'
+import { isVideoFrameCoverEnabled, maybeExtractVideoFrameCover } from './video-cover'
 import { emitPostDownloaded } from '../scripts/emit'
 import { track } from '../telemetry'
 import { getDownloadPath } from '../media'
@@ -327,7 +328,7 @@ async function downloadUserVideos(
       downloadPath: userPath,
       naming: '{aweme_id}',
       folderize: true,
-      cover: true,
+      cover: !isVideoFrameCoverEnabled(),
       music: true,
       desc: true
     })
@@ -509,6 +510,7 @@ async function downloadUserVideos(
             ) {
               await convertFolderImagesToJpg(folderPath)
             }
+            await maybeExtractVideoFrameCover(folderPath, awemeId, awemeData.awemeType || 0)
 
             const post = createPost({
               aweme_id: awemeId,
@@ -662,7 +664,7 @@ async function downloadSinglePostInner(
       downloadPath: userPath,
       naming: '{aweme_id}',
       folderize: true,
-      cover: true,
+      cover: !isVideoFrameCoverEnabled(),
       music: true,
       desc: true
     })
@@ -684,6 +686,7 @@ async function downloadSinglePostInner(
     if ((awemeData.awemeType || 0) === 68 && getSetting('convert_images_to_jpg') === 'true') {
       await convertFolderImagesToJpg(folderPath)
     }
+    await maybeExtractVideoFrameCover(folderPath, awemeId, awemeData.awemeType || 0)
 
     const post = createPost({
       aweme_id: awemeId,

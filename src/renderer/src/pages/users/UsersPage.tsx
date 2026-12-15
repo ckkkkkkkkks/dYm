@@ -132,6 +132,7 @@ export default function UsersPage() {
   const [searchTerm, setSearchTerm] = useState('')
   const [currentPage, setCurrentPage] = useState(1)
   const [pageSize, setPageSize] = useState(10)
+  const [jumpPageInput, setJumpPageInput] = useState('')
   const [sortBy, setSortBy] = useState<SortOption>('default')
   const [showInHomeFilter, setShowInHomeFilter] = useState<ShowInHomeFilter>('all')
   const [autoSyncFilter, setAutoSyncFilter] = useState<AutoSyncFilter>('all')
@@ -360,6 +361,17 @@ export default function UsersPage() {
   useEffect(() => {
     if (currentPage !== safePage) setCurrentPage(safePage)
   }, [currentPage, safePage])
+
+  const handleJumpPage = () => {
+    const parsed = parseInt(jumpPageInput.trim(), 10)
+    if (!Number.isFinite(parsed) || totalPages <= 0) {
+      setJumpPageInput('')
+      return
+    }
+    const target = Math.max(1, Math.min(totalPages, parsed))
+    setCurrentPage(target)
+    setJumpPageInput('')
+  }
 
   const checkClipboard = useCallback(async () => {
     try {
@@ -1137,7 +1149,7 @@ export default function UsersPage() {
 
             {/* Pagination */}
             {filteredUsers.length > 0 && (
-              <div className="h-14 flex items-center justify-between px-5 border-t border-[#E5E5E7]">
+              <div className="min-h-14 py-2 flex flex-wrap items-center justify-between gap-3 px-5 border-t border-[#E5E5E7]">
                 <div className="flex items-center gap-4">
                   <span className="text-sm text-[#6E6E73]">
                     第 {safePage} / {totalPages || 1} 页
@@ -1157,7 +1169,44 @@ export default function UsersPage() {
                     <span className="text-sm text-[#6E6E73]">条</span>
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex items-center gap-1.5 mr-1">
+                    <span className="text-sm text-[#6E6E73]">跳至</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={Math.max(1, totalPages)}
+                      value={jumpPageInput}
+                      placeholder={String(safePage)}
+                      onChange={(e) => setJumpPageInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault()
+                          handleJumpPage()
+                        }
+                      }}
+                      className="h-8 w-16 px-2 text-sm text-center border border-[#E5E5E7] rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-[#0A84FF]/20"
+                    />
+                    <span className="text-sm text-[#6E6E73]">页</span>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={handleJumpPage}
+                      disabled={totalPages <= 1}
+                      className="border-[#E5E5E7]"
+                    >
+                      跳转
+                    </Button>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setCurrentPage(1)}
+                    disabled={safePage === 1}
+                    className="border-[#E5E5E7]"
+                  >
+                    首页
+                  </Button>
                   <Button
                     variant="outline"
                     size="sm"
@@ -1177,6 +1226,15 @@ export default function UsersPage() {
                   >
                     下一页
                     <ChevronRight className="h-4 w-4" />
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setCurrentPage(Math.max(1, totalPages))}
+                    disabled={safePage >= totalPages || totalPages === 0}
+                    className="border-[#E5E5E7]"
+                  >
+                    末页
                   </Button>
                 </div>
               </div>
