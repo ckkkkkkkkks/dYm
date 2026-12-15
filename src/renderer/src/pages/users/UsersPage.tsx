@@ -99,7 +99,7 @@ function CronPresetRow({
   )
 }
 
-type SortOption = 'default' | 'rating' | 'undownloaded' | 'total'
+type SortOption = 'default' | 'rating' | 'downloaded' | 'undownloaded' | 'total'
 type ShowInHomeFilter = 'all' | 'yes' | 'no'
 type AutoSyncFilter = 'all' | 'yes' | 'no'
 type DownloadStatusFilter = 'all' | 'completed' | 'partial' | 'none'
@@ -305,7 +305,15 @@ export default function UsersPage() {
 
     // 排序
     if (sortBy === 'rating') {
-      result = [...result].sort((a, b) => ratingRank(b.rating) - ratingRank(a.rating))
+      result = [...result].sort(
+        (a, b) =>
+          ratingRank(b.rating) - ratingRank(a.rating) || b.downloaded_count - a.downloaded_count
+      )
+    } else if (sortBy === 'downloaded') {
+      result = [...result].sort(
+        (a, b) =>
+          b.downloaded_count - a.downloaded_count || ratingRank(b.rating) - ratingRank(a.rating)
+      )
     } else if (sortBy === 'undownloaded') {
       result = [...result].sort((a, b) => {
         const aUndownloaded = a.aweme_count - a.downloaded_count
@@ -935,6 +943,7 @@ export default function UsersPage() {
                 >
                   <option value="default">排序: 默认</option>
                   <option value="rating">排序: 评级 S→D</option>
+                  <option value="downloaded">排序: 已下载数</option>
                   <option value="undownloaded">排序: 未下载数</option>
                   <option value="total">排序: 总作品数</option>
                 </select>
