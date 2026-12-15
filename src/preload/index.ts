@@ -84,18 +84,17 @@ const userAPI = {
     ipcRenderer.invoke('user:batchRefresh', users),
   setShowInHome: (id: number, show: boolean): Promise<void> =>
     ipcRenderer.invoke('user:setShowInHome', id, show),
+  setRating: (id: number, rating: string): Promise<DbUser | undefined> =>
+    ipcRenderer.invoke('user:setRating', id, rating),
+  batchSetRating: (ids: number[], rating: string): Promise<number> =>
+    ipcRenderer.invoke('user:batchSetRating', ids, rating),
   updateSettings: (
     id: number,
-    input: { show_in_home?: boolean; max_download_count?: number; remark?: string }
+    input: UpdateUserSettingsInput
   ): Promise<DbUser | undefined> => ipcRenderer.invoke('user:updateSettings', id, input),
   batchUpdateSettings: (
     ids: number[],
-    input: {
-      show_in_home?: boolean
-      max_download_count?: number
-      auto_sync?: boolean
-      sync_cron?: string
-    }
+    input: Omit<UpdateUserSettingsInput, 'remark'>
   ): Promise<void> => ipcRenderer.invoke('user:batchUpdateSettings', ids, input),
   onAddPostProgress: (callback: (progress: AddPostProgress) => void): (() => void) => {
     const handler = (_event: Electron.IpcRendererEvent, progress: AddPostProgress): void =>
@@ -201,6 +200,10 @@ const postAPI = {
   ): Promise<{ posts: DbPost[]; total: number; authors: PostAuthor[] }> =>
     ipcRenderer.invoke('post:getAll', page, pageSize, filters, sort),
   getAllTags: (): Promise<string[]> => ipcRenderer.invoke('post:getAllTags'),
+  setRating: (id: number, rating: string): Promise<DbPost | undefined> =>
+    ipcRenderer.invoke('post:setRating', id, rating),
+  batchSetRating: (ids: number[], rating: string): Promise<number> =>
+    ipcRenderer.invoke('post:batchSetRating', ids, rating),
   getCoverPath: (secUid: string, folderName: string): Promise<string | null> =>
     ipcRenderer.invoke('post:getCoverPath', secUid, folderName),
   getMediaFiles: (

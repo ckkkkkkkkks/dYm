@@ -17,6 +17,7 @@ import type {
 } from '../shared/ai'
 import type { PostAnalysisDetail } from '../shared/analysis'
 import type { PoolStatus } from '../shared/pool'
+import type { RatingFilter } from '../shared/rating'
 import type {
   MigrationStatus,
   PrunePreview,
@@ -113,6 +114,7 @@ declare global {
     last_live_at: number | null
     platform: string
     platform_settings: string
+    rating: string
     created_at: number
     updated_at: number
   }
@@ -126,6 +128,7 @@ declare global {
     live_record?: boolean
     live_check_cron?: string
     platform_settings?: import('../shared/platforms').BilibiliCreatorSettings
+    rating?: string
   }
 
   interface AddCreatorOptions {
@@ -173,6 +176,8 @@ declare global {
       users: { id: number; homepage_url: string; nickname: string }[]
     ) => Promise<BatchRefreshResult>
     setShowInHome: (id: number, show: boolean) => Promise<void>
+    setRating: (id: number, rating: string) => Promise<DbUser | undefined>
+    batchSetRating: (ids: number[], rating: string) => Promise<number>
     updateSettings: (id: number, input: UpdateUserSettingsInput) => Promise<DbUser | undefined>
     batchUpdateSettings: (
       ids: number[],
@@ -463,6 +468,7 @@ declare global {
     manual_tags: string | null
     analysis_raw: string | null
     analysis_model: string | null
+    rating: string | null
   }
 
   interface MediaFiles {
@@ -486,11 +492,17 @@ declare global {
     tags?: string[]
     minContentLevel?: number
     maxContentLevel?: number
+    rating?: RatingFilter
     analyzedOnly?: boolean
     keyword?: string
   }
 
-  type PostSortField = 'create_time' | 'downloaded_at' | 'analyzed_at' | 'analysis_content_level'
+  type PostSortField =
+    | 'create_time'
+    | 'downloaded_at'
+    | 'analyzed_at'
+    | 'analysis_content_level'
+    | 'rating'
 
   interface PostSortConfig {
     field: PostSortField
@@ -513,6 +525,8 @@ declare global {
       sort?: PostSortConfig
     ) => Promise<{ posts: DbPost[]; total: number; authors: PostAuthor[] }>
     getAllTags: () => Promise<string[]>
+    setRating: (id: number, rating: string) => Promise<DbPost | undefined>
+    batchSetRating: (ids: number[], rating: string) => Promise<number>
     getCoverPath: (secUid: string, folderName: string) => Promise<string | null>
     getMediaFiles: (
       secUid: string,
@@ -653,7 +667,7 @@ declare global {
   }
 
   type TagStatusFilter = 'all' | 'untagged' | 'tagged' | 'ai' | 'manual' | 'both'
-  type TagPostSort = 'downloaded' | 'published' | 'analyzed' | 'level'
+  type TagPostSort = 'downloaded' | 'published' | 'analyzed' | 'level' | 'rating'
 
   interface TagPostFilters {
     secUid?: string
@@ -665,6 +679,7 @@ declare global {
     scenes?: string[]
     minLevel?: number
     maxLevel?: number
+    rating?: RatingFilter
     sort?: TagPostSort
   }
 

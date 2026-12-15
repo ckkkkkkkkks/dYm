@@ -19,6 +19,8 @@ import {
 import { toast } from 'sonner'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { Button } from '@/components/ui/button'
+import { RatingBadge, RatingPicker } from '@/components/common/RatingBadge'
+import type { ManualRating } from '@shared/rating'
 import { getAvatarUrl, toMediaSrc } from '@/lib/utils'
 import { formatCompactNumber, formatBytes } from '@/lib/format'
 import { SYNC_CRON_PRESETS } from '@/lib/sync-presets'
@@ -30,6 +32,7 @@ interface CreatorDetailPanelProps {
   onDelete: (user: DbUser) => void
   onStartSync: (user: DbUser) => void
   onStopSync: (userId: number) => void
+  onRatingChange: (userId: number, rating: ManualRating) => void
   onClose: () => void
 }
 
@@ -54,6 +57,7 @@ export function CreatorDetailPanel({
   onDelete,
   onStartSync,
   onStopSync,
+  onRatingChange,
   onClose
 }: CreatorDetailPanelProps): React.JSX.Element {
   const navigate = useNavigate()
@@ -142,6 +146,7 @@ export function CreatorDetailPanel({
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
               <h3 className="truncate text-base font-semibold text-[#1D1D1F]">{user.nickname}</h3>
+              <RatingBadge rating={user.rating} size="sm" />
               {recording && (
                 <span className="flex shrink-0 items-center gap-1 rounded bg-[#FF2D55]/10 px-1.5 py-0.5 text-[10px] font-medium text-[#FF2D55]">
                   <Radio size={10} /> 直播中
@@ -217,6 +222,16 @@ export function CreatorDetailPanel({
             {item.sub && <p className="text-[10px] text-[#A1A1A6]">{item.sub}</p>}
           </div>
         ))}
+      </div>
+
+      <div className="rounded-xl border border-[#E5E5E7] bg-white p-3">
+        <p className="text-xs font-medium text-[#6E6E73]">手动评级</p>
+        <div className="mt-2">
+          <RatingPicker
+            value={user.rating}
+            onChange={(rating) => onRatingChange(user.id, rating)}
+          />
+        </div>
       </div>
 
       <div className="rounded-xl border border-[#E5E5E7] bg-white p-3">

@@ -1,6 +1,7 @@
 import { getDatabase } from './connection'
 import { getSetting, setSetting } from './settings'
 import type { DbPost } from './posts'
+import { normalizeRating, ratingRankSql, type RatingFilter } from '../../shared/rating'
 
 /**
  * 标签存储：tags / post_tags / tag_aliases 三张表是事实来源。
@@ -554,13 +555,14 @@ const TAG_STATUS_SQL: Record<Exclude<TagStatusFilter, 'all'>, string> = {
   both: 'analysis_tags IS NOT NULL AND manual_tags IS NOT NULL'
 }
 
-export type TagPostSort = 'downloaded' | 'published' | 'analyzed' | 'level'
+export type TagPostSort = 'downloaded' | 'published' | 'analyzed' | 'level' | 'rating'
 
 const TAG_SORT_SQL: Record<TagPostSort, string> = {
   downloaded: 'downloaded_at DESC',
   published: 'create_time DESC',
   analyzed: 'analyzed_at DESC',
-  level: 'analysis_content_level DESC'
+  level: 'analysis_content_level DESC',
+  rating: `${ratingRankSql('rating')} DESC`
 }
 
 export interface TagPostFilters {
@@ -574,10 +576,11 @@ export interface TagPostFilters {
   scenes?: string[]
   minLevel?: number
   maxLevel?: number
+  rating?: RatingFilter
   sort?: TagPostSort
 }
 
-type TagFilterDimension = 'user' | 'tags' | 'status' | 'categories' | 'scenes' | 'level'
+type TagFilterDimension = 'user' | 'tags' | 'status' | 'categories' | 'scenes' | 'level' | 'rating'
 
 /** 「作品带有指定标签」的 SQL 片段：走 post_tags 索引而不是对 JSON 文本 LIKE */
 export function tagMatchSql(tagNames: string[], mode: 'any' | 'all', params: unknown[]): string {
@@ -655,6 +658,18 @@ function buildTagWhere(
     if (filters?.maxLevel !== undefined) {
       conditions.push('analysis_content_level <= ?')
       params.push(filters.maxLevel)
+    }
+  }
+
+  if (!skip.has('rating') && filters?.rating && filters.rating !== 'all') {
+    if (filters.rating === 'unrated') {
+      conditions.push("(posts.rating IS NULL OR posts.rating = '')")
+    } else {
+      const normalized = normalizeRating(filters.rating)
+      if (normalized) {
+        conditions.push('posts.rating = ?')
+        params.push(normalized)
+      }
     }
   }
 

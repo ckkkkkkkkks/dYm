@@ -2,6 +2,7 @@ import { join, sep } from 'path'
 import { existsSync, readFileSync } from 'fs'
 import { getDatabase } from './connection'
 import { replacePostTags, tagKeywordSql, tagMatchSql } from './tags'
+import { normalizeRating, ratingRankSql, type RatingFilter } from '../../shared/rating'
 
 // Post CRUD
 export interface DbPost {
@@ -34,6 +35,8 @@ export interface DbPost {
   // 模型原始输出（JSON 文本）与所用模型
   analysis_raw: string | null
   analysis_model: string | null
+  // 手动评级：'' | 'S' | 'A' | 'B' | 'C' | 'D'
+  rating: string | null
 }
 
 export interface CreatePostInput {
@@ -177,6 +180,7 @@ export interface PostFilters {
   tags?: string[]
   minContentLevel?: number
   maxContentLevel?: number
+  rating?: RatingFilter
   analyzedOnly?: boolean
   keyword?: string
   /** 管理端要看到全部作者，不受「首页显示」限制 */
@@ -188,6 +192,7 @@ export type PostSortField =
   | 'downloaded_at'
   | 'analyzed_at'
   | 'analysis_content_level'
+  | 'rating'
 
 export interface PostSortConfig {
   field: PostSortField
@@ -199,7 +204,8 @@ const SORT_COLUMNS: Record<PostSortField, string> = {
   create_time: 'create_time',
   downloaded_at: 'downloaded_at',
   analyzed_at: 'analyzed_at',
-  analysis_content_level: 'analysis_content_level'
+  analysis_content_level: 'analysis_content_level',
+  rating: ratingRankSql('rating')
 }
 
 function buildOrderBy(sort?: PostSortConfig): string {
@@ -277,6 +283,18 @@ export function getAllPosts(
   if (filters?.maxContentLevel !== undefined) {
     conditions.push('analysis_content_level <= ?')
     params.push(filters.maxContentLevel)
+  }
+
+  if (filters?.rating && filters.rating !== 'all') {
+    if (filters.rating === 'unrated') {
+      conditions.push("(rating IS NULL OR rating = '')")
+    } else {
+      const normalized = normalizeRating(filters.rating)
+      if (normalized) {
+        conditions.push('rating = ?')
+        params.push(normalized)
+      }
+    }
   }
 
   if (filters?.analyzedOnly) {
@@ -570,4 +588,20 @@ export function getPostsByUserIdAll(userId: number): DbPost[] {
   return database
     .prepare('SELECT * FROM posts WHERE user_id = ? ORDER BY downloaded_at DESC')
     .all(userId) as DbPost[]
+}
+
+export function setPostRating(id: number, rating: string): DbPost | undefined {
+  const normalized = normalizeRating(rating)
+  getDatabase().prepare('UPDATE posts SET rating = ? WHERE id = ?').run(normalized, id)
+  return getPostById(id)
+}
+
+export function batchSetPostRating(ids: number[], rating: string): number {
+  if (ids.length === 0) return 0
+  const normalized = normalizeRating(rating)
+  const placeholders = ids.map(() => '?').join(',')
+  const res = getDatabase()
+    .prepare(`UPDATE posts SET rating = ? WHERE id IN (${placeholders})`)
+    .run(normalized, ...ids)
+  return res.changes
 }

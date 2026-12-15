@@ -37,11 +37,19 @@ import {
   DialogTitle
 } from '@/components/ui/dialog'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
+import { RatingBadge, RatingPicker } from '@/components/common/RatingBadge'
 import { CreatorDetailPanel } from '@/pages/creators/CreatorDetailPanel'
 import { getAvatarUrl } from '@/lib/utils'
 import { SYNC_CRON_PRESETS } from '@/lib/sync-presets'
 import { Badge } from '@/components/ui/badge'
 import { formatCompactNumber } from '@/lib/format'
+import {
+  RATING_TIERS,
+  normalizeRating,
+  ratingRank,
+  type ManualRating,
+  type RatingFilter
+} from '@shared/rating'
 import {
   CREATOR_PLATFORM_LABEL,
   defaultBilibiliCreatorSettings,
@@ -90,7 +98,7 @@ function CronPresetRow({
   )
 }
 
-type SortOption = 'default' | 'undownloaded' | 'total'
+type SortOption = 'default' | 'rating' | 'undownloaded' | 'total'
 type ShowInHomeFilter = 'all' | 'yes' | 'no'
 type AutoSyncFilter = 'all' | 'yes' | 'no'
 type DownloadStatusFilter = 'all' | 'completed' | 'partial' | 'none'
@@ -99,6 +107,7 @@ type PlatformFilter = 'all' | CreatorPlatform
 function blankCreatorForm(): CreatorFormState {
   return {
     remark: '',
+    rating: '',
     max_download_count: 0,
     show_in_home: true,
     auto_sync: false,
@@ -127,6 +136,7 @@ export default function UsersPage() {
   const [autoSyncFilter, setAutoSyncFilter] = useState<AutoSyncFilter>('all')
   const [downloadStatusFilter, setDownloadStatusFilter] = useState<DownloadStatusFilter>('all')
   const [platformFilter, setPlatformFilter] = useState<PlatformFilter>('all')
+  const [ratingFilter, setRatingFilter] = useState<RatingFilter>('all')
   const [addForm, setAddForm] = useState<CreatorFormState>(blankCreatorForm)
   const [, setClipboardStatus] = useState<{
     detected: boolean
@@ -135,8 +145,9 @@ export default function UsersPage() {
   }>({ detected: false, type: null, url: '' })
 
   const [editingUser, setEditingUser] = useState<DbUser | null>(null)
-  const [editForm, setEditForm] = useState({
+  const [editForm, setEditForm] = useState<CreatorFormState>({
     remark: '',
+    rating: '',
     max_download_count: 0,
     show_in_home: true,
     auto_sync: false,
@@ -152,12 +163,14 @@ export default function UsersPage() {
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set())
   const [batchEditOpen, setBatchEditOpen] = useState(false)
   const [batchForm, setBatchForm] = useState({
+    rating: '' as ManualRating,
     max_download_count: 0,
     show_in_home: true,
     auto_sync: false,
     sync_cron: ''
   })
   const [batchEnabled, setBatchEnabled] = useState({
+    rating: false,
     max_download_count: false,
     show_in_home: false,
     auto_sync: false,
@@ -249,6 +262,13 @@ export default function UsersPage() {
       result = result.filter((user) => normalizeCreatorPlatform(user.platform) === platformFilter)
     }
 
+    if (ratingFilter !== 'all') {
+      result = result.filter((user) => {
+        const tier = normalizeRating(user.rating)
+        return ratingFilter === 'unrated' ? tier === '' : tier === ratingFilter
+      })
+    }
+
     // 下载状态筛选
     if (downloadStatusFilter !== 'all') {
       result = result.filter((u) => {
@@ -265,7 +285,9 @@ export default function UsersPage() {
     }
 
     // 排序
-    if (sortBy === 'undownloaded') {
+    if (sortBy === 'rating') {
+      result = [...result].sort((a, b) => ratingRank(b.rating) - ratingRank(a.rating))
+    } else if (sortBy === 'undownloaded') {
       result = [...result].sort((a, b) => {
         const aUndownloaded = a.aweme_count - a.downloaded_count
         const bUndownloaded = b.aweme_count - b.downloaded_count
@@ -283,7 +305,8 @@ export default function UsersPage() {
     showInHomeFilter,
     autoSyncFilter,
     downloadStatusFilter,
-    platformFilter
+    platformFilter,
+    ratingFilter
   ])
 
   const totalPages = Math.ceil(filteredUsers.length / pageSize)
@@ -303,7 +326,8 @@ export default function UsersPage() {
     showInHomeFilter,
     autoSyncFilter,
     downloadStatusFilter,
-    platformFilter
+    platformFilter,
+    ratingFilter
   ])
 
   useEffect(() => {
@@ -397,6 +421,9 @@ export default function UsersPage() {
         platform_settings: platform === 'bilibili' ? addForm.bilibili : undefined
       })
       const { user, isNewUser, postDownload } = result
+      if (addForm.rating) {
+        await window.api.user.setRating(user.id, addForm.rating)
+      }
       const prefix = isNewUser ? `用户 ${user.nickname} 添加成功` : `用户 ${user.nickname} 已存在`
       if (postDownload.status === 'downloading') {
         toast.success(`${prefix}，正在后台下载作品...`)
@@ -489,10 +516,22 @@ export default function UsersPage() {
     }
   }
 
+  const handleSetUserRating = async (userId: number, rating: ManualRating) => {
+    try {
+      await window.api.user.setRating(userId, rating)
+      setUsers((prev) => prev.map((u) => (u.id === userId ? { ...u, rating } : u)))
+      setDetailUser((prev) => (prev && prev.id === userId ? { ...prev, rating } : prev))
+      toast.success(rating ? `已设为 ${rating} 级` : '已清除评级')
+    } catch {
+      toast.error('更新评级失败')
+    }
+  }
+
   const handleOpenEdit = (user: DbUser) => {
     setEditingUser(user)
     setEditForm({
       remark: user.remark || '',
+      rating: normalizeRating(user.rating),
       max_download_count: user.max_download_count || 0,
       show_in_home: !!user.show_in_home,
       auto_sync: !!user.auto_sync,
@@ -527,6 +566,7 @@ export default function UsersPage() {
       }
       await window.api.user.updateSettings(editingUser.id, {
         remark: editForm.remark,
+        rating: editForm.rating,
         max_download_count: editForm.max_download_count,
         show_in_home: editForm.show_in_home,
         auto_sync: editForm.auto_sync,
@@ -579,8 +619,15 @@ export default function UsersPage() {
       toast.error('请先选择用户')
       return
     }
-    setBatchForm({ max_download_count: 0, show_in_home: true, auto_sync: false, sync_cron: '' })
+    setBatchForm({
+      rating: '',
+      max_download_count: 0,
+      show_in_home: true,
+      auto_sync: false,
+      sync_cron: ''
+    })
     setBatchEnabled({
+      rating: false,
       max_download_count: false,
       show_in_home: false,
       auto_sync: false,
@@ -608,7 +655,8 @@ export default function UsersPage() {
           return
         }
       }
-      const input: Record<string, unknown> = {}
+      const input: Omit<UpdateUserSettingsInput, 'remark'> = {}
+      if (batchEnabled.rating) input.rating = batchForm.rating
       if (batchEnabled.max_download_count) input.max_download_count = batchForm.max_download_count
       if (batchEnabled.show_in_home) input.show_in_home = batchForm.show_in_home
       if (batchEnabled.auto_sync) input.auto_sync = batchForm.auto_sync
@@ -804,11 +852,25 @@ export default function UsersPage() {
                   <option value="none">下载状态: 未开始</option>
                 </select>
                 <select
+                  value={ratingFilter}
+                  onChange={(e) => setRatingFilter(e.target.value as RatingFilter)}
+                  className="h-9 px-3 text-xs border border-[#E5E5E7] rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#0A84FF]/20"
+                >
+                  <option value="all">评级: 全部</option>
+                  {RATING_TIERS.map((tier) => (
+                    <option key={tier} value={tier}>
+                      评级: {tier} 级
+                    </option>
+                  ))}
+                  <option value="unrated">评级: 未评级</option>
+                </select>
+                <select
                   value={sortBy}
                   onChange={(e) => setSortBy(e.target.value as SortOption)}
                   className="h-9 px-3 text-xs border border-[#E5E5E7] rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#0A84FF]/20"
                 >
                   <option value="default">排序: 默认</option>
+                  <option value="rating">排序: 评级 S→D</option>
                   <option value="undownloaded">排序: 未下载数</option>
                   <option value="total">排序: 总作品数</option>
                 </select>
@@ -867,9 +929,10 @@ export default function UsersPage() {
                       </AvatarFallback>
                     </Avatar>
                     <div className="min-w-0">
-                      <p className="font-medium text-[#1D1D1F] truncate">
-                        {user.nickname}
-                        <span className="ml-2 align-middle text-[10px] font-medium text-[#6E6E73]">
+                      <p className="flex items-center gap-1.5 font-medium text-[#1D1D1F]">
+                        <span className="truncate">{user.nickname}</span>
+                        <RatingBadge rating={user.rating} size="xs" />
+                        <span className="shrink-0 text-[10px] font-medium text-[#6E6E73]">
                           {CREATOR_PLATFORM_LABEL[normalizeCreatorPlatform(user.platform)]}
                         </span>
                       </p>
@@ -1054,6 +1117,7 @@ export default function UsersPage() {
               onDelete={(u) => setDeleteConfirm({ id: u.id, nickname: u.nickname })}
               onStartSync={handleStartSync}
               onStopSync={handleStopSync}
+              onRatingChange={handleSetUserRating}
               onClose={() => setDetailUser(null)}
             />
           )}
@@ -1162,6 +1226,22 @@ export default function UsersPage() {
           </DialogHeader>
           <div className="space-y-4 py-4">
             <p className="text-xs text-[#6E6E73]">勾选需要修改的设置项，未勾选的将保持原值不变</p>
+            <div className="space-y-2">
+              <div className="flex items-center gap-2">
+                <Checkbox
+                  checked={batchEnabled.rating}
+                  onCheckedChange={(checked) =>
+                    setBatchEnabled((e) => ({ ...e, rating: !!checked }))
+                  }
+                />
+                <Label className={!batchEnabled.rating ? 'text-[#A1A1A6]' : ''}>手动评级</Label>
+              </div>
+              <RatingPicker
+                disabled={!batchEnabled.rating}
+                value={batchForm.rating}
+                onChange={(rating) => setBatchForm((f) => ({ ...f, rating }))}
+              />
+            </div>
             <div className="space-y-2">
               <div className="flex items-center gap-2">
                 <Checkbox

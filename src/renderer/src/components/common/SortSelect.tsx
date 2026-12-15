@@ -12,7 +12,8 @@ const SORT_OPTIONS: { value: PostSortField; label: string }[] = [
   { value: 'create_time', label: '发布时间' },
   { value: 'downloaded_at', label: '下载时间' },
   { value: 'analyzed_at', label: '分析时间' },
-  { value: 'analysis_content_level', label: '内容评级' }
+  { value: 'analysis_content_level', label: 'AI 评级' },
+  { value: 'rating', label: '手动评级' }
 ]
 
 interface SortSelectProps {

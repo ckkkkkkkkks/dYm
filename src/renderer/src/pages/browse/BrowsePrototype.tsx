@@ -35,13 +35,21 @@ import {
 } from '@/components/ui/context-menu'
 import { getInitialSort } from '@/lib/post-sort'
 import { getMergedTags, toMediaSrc } from '@/lib/utils'
+import { RatingBadge, RatingPicker } from '@/components/common/RatingBadge'
+import {
+  RATING_BADGE_CLASSES,
+  RATING_TIERS,
+  type ManualRating,
+  type RatingFilter
+} from '@shared/rating'
 
 const pageSize = 50
 const sortOptions: { field: PostSortField; label: string }[] = [
   { field: 'create_time', label: '发布时间' },
   { field: 'downloaded_at', label: '下载时间' },
   { field: 'analyzed_at', label: '分析时间' },
-  { field: 'analysis_content_level', label: '内容评级' }
+  { field: 'analysis_content_level', label: 'AI 评级' },
+  { field: 'rating', label: '手动评级' }
 ]
 
 export default function BrowsePrototype(): React.JSX.Element {
@@ -62,6 +70,7 @@ export default function BrowsePrototype(): React.JSX.Element {
   const [tagSearch, setTagSearch] = useState('')
   const [showAllTags, setShowAllTags] = useState(false)
   const [levels, setLevels] = useState<[number, number]>([0, 10])
+  const [ratingFilter, setRatingFilter] = useState<RatingFilter>('all')
   const [analyzedOnly, setAnalyzedOnly] = useState(false)
   const [sort, setSort] = useState<PostSortConfig>(() => getInitialSort('home_post_sort'))
   const [webOrigin, setWebOrigin] = useState('')
@@ -80,10 +89,11 @@ export default function BrowsePrototype(): React.JSX.Element {
       tags: selectedTags.length ? selectedTags : undefined,
       minContentLevel: levels[0] > 0 ? levels[0] : undefined,
       maxContentLevel: levels[1] < 10 ? levels[1] : undefined,
+      rating: ratingFilter !== 'all' ? ratingFilter : undefined,
       analyzedOnly: analyzedOnly || undefined,
       keyword: debouncedSearch || undefined
     }),
-    [author, selectedTags, levels, analyzedOnly, debouncedSearch]
+    [author, selectedTags, levels, ratingFilter, analyzedOnly, debouncedSearch]
   )
 
   const loadPosts = useCallback(
@@ -212,8 +222,24 @@ export default function BrowsePrototype(): React.JSX.Element {
     setAuthor('')
     setSelectedTags([])
     setLevels([0, 10])
+    setRatingFilter('all')
     setAnalyzedOnly(false)
   }
+  const handleSetPostRating = useCallback(
+    async (postId: number, rating: ManualRating): Promise<void> => {
+      try {
+        await window.api.post.setRating(postId, rating)
+        setPosts((current) =>
+          current.map((post) => (post.id === postId ? { ...post, rating } : post))
+        )
+        setSelected((current) => (current && current.id === postId ? { ...current, rating } : current))
+        toast.success(rating ? `已设为 ${rating} 级` : '已清除评级')
+      } catch (error) {
+        toast.error(`更新评级失败：${(error as Error).message}`)
+      }
+    },
+    []
+  )
   const toggleTag = (tag: string): void => {
     setSelectedTags((current) =>
       current.includes(tag) ? current.filter((item) => item !== tag) : [...current, tag]
@@ -242,6 +268,7 @@ export default function BrowsePrototype(): React.JSX.Element {
     selectedTags.length ||
     levels[0] > 0 ||
     levels[1] < 10 ||
+    ratingFilter !== 'all' ||
     analyzedOnly
   )
   const authorName = author
@@ -403,6 +430,38 @@ export default function BrowsePrototype(): React.JSX.Element {
             <span className="text-xs text-[var(--accent)]">
               {levels[0]}–{levels[1]}
             </span>
+          </div>
+          <div className="h-5 w-px bg-[var(--border)]" />
+          <div className="flex shrink-0 items-center gap-2">
+            <span className="text-xs font-medium text-[var(--text-secondary)]">手动评级</span>
+            <div className="flex h-7 items-center gap-0.5 rounded-[6px] bg-[var(--surface-muted)] p-0.5">
+              {RATING_TIERS.map((tier) => {
+                const active = ratingFilter === tier
+                return (
+                  <button
+                    key={tier}
+                    onClick={() => setRatingFilter((cur) => (cur === tier ? 'all' : tier))}
+                    className={`h-full min-w-[24px] rounded px-1.5 font-mono text-[11px] font-semibold transition-colors ${
+                      active
+                        ? RATING_BADGE_CLASSES[tier].active
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {tier}
+                  </button>
+                )
+              })}
+              <button
+                onClick={() => setRatingFilter((cur) => (cur === 'unrated' ? 'all' : 'unrated'))}
+                className={`h-full rounded px-2 text-[11px] font-medium transition-colors ${
+                  ratingFilter === 'unrated'
+                    ? 'bg-[var(--text-primary)] text-white'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                未评
+              </button>
+            </div>
           </div>
           <div className="h-5 w-px bg-[var(--border)]" />
           <button
@@ -594,6 +653,7 @@ export default function BrowsePrototype(): React.JSX.Element {
                 onSelect={setSelected}
                 onAnnotate={() => navigate(`/tags/video/${post.id}`)}
                 onCreator={() => navigate(`/creators?user=${encodeURIComponent(post.sec_uid)}`)}
+                onRate={handleSetPostRating}
               />
             ))}
           </div>
@@ -652,7 +712,8 @@ function BrowseCard({
   onOpen,
   onSelect,
   onAnnotate,
-  onCreator
+  onCreator,
+  onRate
 }: {
   post: DbPost
   cover?: string
@@ -660,6 +721,7 @@ function BrowseCard({
   onSelect: (post: DbPost) => void
   onAnnotate: () => void
   onCreator: () => void
+  onRate: (postId: number, rating: ManualRating) => void
 }): React.JSX.Element {
   const tags = getMergedTags(post)
   const isAlbum = post.aweme_type === 68
@@ -777,6 +839,7 @@ function BrowseCard({
               <span className="min-w-0 flex-1 truncate text-[11px] text-[var(--text-secondary)]">
                 @{post.nickname || post.sec_uid}
               </span>
+              <RatingBadge rating={post.rating} size="xs" />
               {pill && (
                 <span
                   className={`flex h-4 shrink-0 items-center gap-0.5 rounded px-1 text-[10px] font-semibold ${pill}`}
@@ -857,6 +920,14 @@ function BrowseCard({
           在内容库中编辑标签
           <ContextMenuShortcut className="font-mono text-[10px]">⌘E</ContextMenuShortcut>
         </ContextMenuItem>
+        <ContextMenuSeparator className="bg-[var(--border)]" />
+        <div className="px-2 py-1.5" onClick={(event) => event.stopPropagation()}>
+          <p className="mb-1 text-[11px] text-[var(--text-tertiary)]">手动评级</p>
+          <RatingPicker
+            value={post.rating}
+            onChange={(rating) => onRate(post.id, rating)}
+          />
+        </div>
         <ContextMenuSeparator className="bg-[var(--border)]" />
         <ContextMenuItem
           onClick={onCreator}

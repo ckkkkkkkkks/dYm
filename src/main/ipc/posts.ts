@@ -17,6 +17,8 @@ import {
   getPostsByUserIdAll,
   deletePostByAwemeId,
   getAwemeIdsWithCloudCopy,
+  setPostRating,
+  batchSetPostRating,
   type PostFilters,
   type PostSortConfig
 } from '../database'
@@ -41,6 +43,12 @@ export function registerPostIpc(): void {
       getAllPosts(page, pageSize, filters, sort)
   )
   ipcMain.handle('post:getAllTags', () => getAllTags())
+  ipcMain.handle('post:setRating', (_event, id: number, rating: string) =>
+    setPostRating(id, rating)
+  )
+  ipcMain.handle('post:batchSetRating', (_event, ids: number[], rating: string) =>
+    batchSetPostRating(ids, rating)
+  )
   ipcMain.handle('post:getCoverPath', (_event, secUid: string, folderName: string) =>
     findCoverFile(secUid, folderName)
   )

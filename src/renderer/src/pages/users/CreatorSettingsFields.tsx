@@ -9,9 +9,12 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
+import { RatingPicker } from '@/components/common/RatingBadge'
+import type { ManualRating } from '@shared/rating'
 
 export interface CreatorFormState {
   remark: string
+  rating: ManualRating
   max_download_count: number
   show_in_home: boolean
   auto_sync: boolean
@@ -69,6 +72,12 @@ export function CreatorSettingsFields({
           />
         </div>
       ) : null}
+      <div className="space-y-2">
+        <Label>手动评级</Label>
+        <div>
+          <RatingPicker value={form.rating} onChange={(rating) => onChange({ rating })} />
+        </div>
+      </div>
       <div className="space-y-2">
         <Label>单次下载限制</Label>
         <Input

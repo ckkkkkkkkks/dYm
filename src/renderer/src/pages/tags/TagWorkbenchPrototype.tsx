@@ -30,13 +30,21 @@ import { ClearTagsDialog } from './ClearTagsDialog'
 import { ReanalyzeProgressDialog } from './ReanalyzeProgressDialog'
 import { countActiveFilters, parseTagFilters, readList } from './filters'
 import { getMergedTags, parseTags, toMediaSrc } from '@/lib/utils'
+import { RatingBadge, RatingPicker } from '@/components/common/RatingBadge'
+import {
+  RATING_BADGE_CLASSES,
+  RATING_TIERS,
+  type ManualRating,
+  type RatingFilter
+} from '@shared/rating'
 
 const pageSize = 60
 const sortOptions: { key: TagPostSort; label: string }[] = [
   { key: 'downloaded', label: '下载时间↓' },
   { key: 'published', label: '发布时间' },
   { key: 'analyzed', label: '分析时间' },
-  { key: 'level', label: '内容评级' }
+  { key: 'level', label: 'AI 评级' },
+  { key: 'rating', label: '手动评级' }
 ]
 const statusOptions: { key: TagStatusFilter; label: string; color: string }[] = [
   { key: 'all', label: '全部', color: '#0A84FF' },
@@ -69,6 +77,7 @@ export default function TagWorkbenchPrototype(): React.JSX.Element {
   const selectedTags = readList(params, 'tags')
   const categories = readList(params, 'cat')
   const scenes = readList(params, 'scene')
+  const ratingFilter: RatingFilter = filters.rating || 'all'
   const sort = (params.get('sort') as TagPostSort | null) || 'downloaded'
   const activeCount = countActiveFilters(filters)
   const [search, setSearch] = useState(params.get('q') || '')
@@ -254,6 +263,34 @@ export default function TagWorkbenchPrototype(): React.JSX.Element {
     setDetailOpen(true)
     setDetailId(post.id)
   }
+  const setPostRating = async (postId: number, rating: ManualRating): Promise<void> => {
+    try {
+      await window.api.post.setRating(postId, rating)
+      setPosts((current) =>
+        current.map((post) => (post.id === postId ? { ...post, rating } : post))
+      )
+      toast.success(rating ? `已设为 ${rating} 级` : '已清除评级')
+    } catch (error) {
+      toast.error(`更新评级失败：${(error as Error).message}`)
+    }
+  }
+  const batchRateSelected = async (rating: ManualRating): Promise<void> => {
+    if (selectedIds.length === 0) return
+    try {
+      await window.api.post.batchSetRating(selectedIds, rating)
+      const idSet = new Set(selectedIds)
+      setPosts((current) =>
+        current.map((post) => (idSet.has(post.id) ? { ...post, rating } : post))
+      )
+      toast.success(
+        rating
+          ? `已将 ${selectedIds.length} 个视频设为 ${rating} 级`
+          : `已清除 ${selectedIds.length} 个视频的评级`
+      )
+    } catch (error) {
+      toast.error(`批量评级失败：${(error as Error).message}`)
+    }
+  }
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-[#F5F5F7]">
@@ -418,7 +455,40 @@ export default function TagWorkbenchPrototype(): React.JSX.Element {
               </div>
             </section>
             <section>
-              <p className="mb-2 text-xs font-medium text-[#6E6E73]">内容评级</p>
+              <p className="mb-2 text-xs font-medium text-[#6E6E73]">手动评级</p>
+              <div className="flex flex-wrap gap-1">
+                {RATING_TIERS.map((tier) => {
+                  const active = ratingFilter === tier
+                  return (
+                    <button
+                      key={tier}
+                      onClick={() => patch({ rating: active ? undefined : tier })}
+                      className={`h-7 min-w-[30px] rounded-md border px-2 font-mono text-xs font-semibold transition-colors ${
+                        active
+                          ? RATING_BADGE_CLASSES[tier].active
+                          : 'border-[#E5E5E7] bg-white text-[#6E6E73] hover:bg-[#F2F2F4]'
+                      }`}
+                    >
+                      {tier}
+                    </button>
+                  )
+                })}
+                <button
+                  onClick={() =>
+                    patch({ rating: ratingFilter === 'unrated' ? undefined : 'unrated' })
+                  }
+                  className={`h-7 rounded-md border px-2 text-xs transition-colors ${
+                    ratingFilter === 'unrated'
+                      ? 'border-[#1D1D1F] bg-[#1D1D1F] text-white'
+                      : 'border-[#E5E5E7] bg-white text-[#6E6E73] hover:bg-[#F2F2F4]'
+                  }`}
+                >
+                  未评级
+                </button>
+              </div>
+            </section>
+            <section>
+              <p className="mb-2 text-xs font-medium text-[#6E6E73]">AI 内容评级</p>
               <div className="flex items-center gap-1">
                 <Input
                   type="number"
@@ -511,6 +581,12 @@ export default function TagWorkbenchPrototype(): React.JSX.Element {
                   onRemove={() => toggleList('scene', item)}
                 />
               ))}
+              {ratingFilter !== 'all' && (
+                <Chip
+                  label={`评级：${ratingFilter === 'unrated' ? '未评级' : `${ratingFilter} 级`}`}
+                  onRemove={() => patch({ rating: undefined })}
+                />
+              )}
             </span>
             {activeCount > 0 && (
               <button onClick={clearFilters} className="text-xs text-[#0A84FF]">
@@ -542,6 +618,7 @@ export default function TagWorkbenchPrototype(): React.JSX.Element {
                     <span className="flex-1 truncate text-xs">
                       {post.caption || post.desc || '无标题'}
                     </span>
+                    <RatingBadge rating={post.rating} size="xs" />
                     <span className="text-[10px] text-[#8E8E93]">{post.nickname}</span>
                     <span className="text-[10px]">{tagsOf(post).label}</span>
                   </button>
@@ -594,9 +671,12 @@ export default function TagWorkbenchPrototype(): React.JSX.Element {
                       <p className="mt-1 line-clamp-2 min-h-7 text-[10px] font-medium leading-3">
                         {post.caption || post.desc || '无标题'}
                       </p>
-                      <p className="truncate text-[9px] text-[#8E8E93]">
-                        @{post.nickname || post.sec_uid}
-                      </p>
+                      <div className="flex items-center justify-between gap-1">
+                        <p className="truncate text-[9px] text-[#8E8E93]">
+                          @{post.nickname || post.sec_uid}
+                        </p>
+                        <RatingBadge rating={post.rating} size="xs" />
+                      </div>
                       <div className="mt-1 flex gap-1 overflow-hidden">
                         {getMergedTags(post)
                           .slice(0, 2)
@@ -722,8 +802,17 @@ export default function TagWorkbenchPrototype(): React.JSX.Element {
                     <span className="text-[#8E8E93]">场景</span>
                     {detailPost.analysis_scene || '暂无'}
                   </div>
+                  <div className="space-y-1.5">
+                    <span className="text-[#8E8E93]">手动评级</span>
+                    <div>
+                      <RatingPicker
+                        value={detailPost.rating}
+                        onChange={(rating) => void setPostRating(detailPost.id, rating)}
+                      />
+                    </div>
+                  </div>
                   <div className="flex items-center gap-2">
-                    <span className="text-[#8E8E93]">内容评级</span>
+                    <span className="text-[#8E8E93]">AI 内容评级</span>
                     <span>
                       {detailPost.analysis_content_level || '—'} / 10 ·{' '}
                       {detailPost.analysis_content_level && detailPost.analysis_content_level >= 7
@@ -832,6 +921,26 @@ export default function TagWorkbenchPrototype(): React.JSX.Element {
       {selectMode && selected.size > 0 && (
         <div className="fixed bottom-4 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-xl bg-[#1D1D1F] px-4 py-2 text-white shadow-xl">
           <span className="text-xs">已选 {selected.size} 个</span>
+          <div className="flex items-center gap-1 border-r border-white/15 pr-2">
+            <span className="text-[11px] text-white/60">评级</span>
+            {RATING_TIERS.map((tier) => (
+              <button
+                key={tier}
+                onClick={() => void batchRateSelected(tier)}
+                className="h-6 min-w-[24px] rounded bg-white/15 px-1.5 font-mono text-xs font-semibold hover:bg-white/25"
+                title={`批量设为 ${tier} 级`}
+              >
+                {tier}
+              </button>
+            ))}
+            <button
+              onClick={() => void batchRateSelected('')}
+              className="h-6 rounded bg-white/10 px-1.5 text-[11px] text-white/75 hover:bg-white/20"
+              title="批量清除评级"
+            >
+              清
+            </button>
+          </div>
           <button
             onClick={() => setAddOpen(true)}
             className="rounded bg-white/10 px-2 py-1 text-xs"

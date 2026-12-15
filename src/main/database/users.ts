@@ -5,6 +5,7 @@ import {
   normalizeCreatorPlatform,
   type BilibiliCreatorSettings
 } from '../../shared/platforms'
+import { normalizeRating } from '../../shared/rating'
 
 // User CRUD
 export interface DbUser {
@@ -40,6 +41,8 @@ export interface DbUser {
   platform: string
   /** 平台专属设置的 JSON。抖音的直播计划仍写在 live_* 列 */
   platform_settings: string
+  /** 手动评级：'' | 'S' | 'A' | 'B' | 'C' | 'D' */
+  rating: string
   created_at: number
   updated_at: number
 }
@@ -60,6 +63,7 @@ export interface CreateUserInput {
   homepage_url?: string
   platform?: string
   platform_settings?: string
+  rating?: string
 }
 
 export function createUser(input: CreateUserInput): DbUser {
@@ -127,7 +131,8 @@ const USER_UPDATABLE_COLUMNS: ReadonlySet<keyof CreateUserInput> = new Set([
   'follower_count',
   'total_favorited',
   'aweme_count',
-  'homepage_url'
+  'homepage_url',
+  'rating'
 ])
 
 export function updateUser(id: number, input: Partial<CreateUserInput>): DbUser | undefined {
@@ -182,6 +187,7 @@ export interface UpdateUserSettingsInput {
   live_record?: boolean
   live_check_cron?: string
   platform_settings?: BilibiliCreatorSettings
+  rating?: string
 }
 
 export function updateUserSettings(id: number, input: UpdateUserSettingsInput): DbUser | undefined {
@@ -212,6 +218,10 @@ export function updateUserSettings(id: number, input: UpdateUserSettingsInput): 
     fields.push('sync_cron = ?')
     values.push(input.sync_cron)
   }
+  if (input.rating !== undefined) {
+    fields.push('rating = ?')
+    values.push(normalizeRating(input.rating))
+  }
   if (platform === 'douyin' && input.live_record !== undefined) {
     fields.push('live_record = ?')
     values.push(input.live_record ? 1 : 0)
@@ -223,6 +233,10 @@ export function updateUserSettings(id: number, input: UpdateUserSettingsInput): 
   if (platform === 'bilibili' && input.platform_settings !== undefined) {
     fields.push('platform_settings = ?')
     values.push(JSON.stringify(normalizeBilibiliCreatorSettings(input.platform_settings)))
+  }
+  if (input.rating !== undefined) {
+    fields.push('rating = ?')
+    values.push(normalizeRating(input.rating))
   }
 
   if (fields.length === 0) return getUserById(id)
@@ -301,6 +315,10 @@ export function batchUpdateUserSettings(
     fields.push('sync_cron = ?')
     values.push(input.sync_cron)
   }
+  if (input.rating !== undefined) {
+    fields.push('rating = ?')
+    values.push(normalizeRating(input.rating))
+  }
   const liveFields: string[] = []
   const liveValues: unknown[] = []
   if (input.live_record !== undefined) {
@@ -368,4 +386,24 @@ export function updateUserLiveStatus(
       .prepare("UPDATE users SET live_status = ?, updated_at = strftime('%s', 'now') WHERE id = ?")
       .run(status, id)
   }
+}
+
+export function setUserRating(id: number, rating: string): DbUser | undefined {
+  const normalized = normalizeRating(rating)
+  getDatabase()
+    .prepare("UPDATE users SET rating = ?, updated_at = strftime('%s', 'now') WHERE id = ?")
+    .run(normalized, id)
+  return getUserById(id)
+}
+
+export function batchSetUserRating(ids: number[], rating: string): number {
+  if (ids.length === 0) return 0
+  const normalized = normalizeRating(rating)
+  const placeholders = ids.map(() => '?').join(',')
+  const res = getDatabase()
+    .prepare(
+      `UPDATE users SET rating = ?, updated_at = strftime('%s', 'now') WHERE id IN (${placeholders})`
+    )
+    .run(normalized, ...ids)
+  return res.changes
 }

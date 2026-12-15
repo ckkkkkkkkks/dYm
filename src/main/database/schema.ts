@@ -88,6 +88,8 @@ export function initDatabase(): void {
   ensureColumn(database, 'users', 'last_live_at', 'INTEGER')
   ensureColumn(database, 'users', 'platform', "TEXT DEFAULT 'douyin'")
   ensureColumn(database, 'users', 'platform_settings', "TEXT DEFAULT '{}'")
+  ensureColumn(database, 'users', 'rating', "TEXT DEFAULT ''")
+  database.exec(`CREATE INDEX IF NOT EXISTS idx_users_rating ON users(rating)`)
 
   // 任务-用户关联表
   database.exec(`
@@ -142,8 +144,11 @@ export function initDatabase(): void {
   // 对象存储：null 未上云 / synced 已上云 / cloud_only 本地已清理
   ensureColumn(database, 'posts', 'storage_state', 'TEXT')
   ensureColumn(database, 'posts', 'storage_synced_at', 'INTEGER')
+  // 手动 S/A/B/C/D 评级（独立于 AI analysis_content_level，重跑 AI 不会覆盖）
+  ensureColumn(database, 'posts', 'rating', "TEXT DEFAULT ''")
 
   // posts 表索引
+  database.exec(`CREATE INDEX IF NOT EXISTS idx_posts_rating ON posts(rating)`)
   database.exec(`CREATE INDEX IF NOT EXISTS idx_posts_user_id ON posts(user_id)`)
   database.exec(`CREATE INDEX IF NOT EXISTS idx_posts_sec_uid ON posts(sec_uid)`)
   database.exec(`CREATE INDEX IF NOT EXISTS idx_posts_create_time ON posts(create_time DESC)`)

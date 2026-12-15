@@ -7,6 +7,8 @@ import {
   getPostsByUserIdAll,
   deleteUser,
   setUserShowInHome,
+  setUserRating,
+  batchSetUserRating,
   updateUserSettings,
   batchUpdateUserSettings,
   type UpdateUserSettingsInput
@@ -60,6 +62,12 @@ export function registerUserIpc(): void {
   })
   ipcMain.handle('user:setShowInHome', (_event, id: number, show: boolean) =>
     setUserShowInHome(id, show)
+  )
+  ipcMain.handle('user:setRating', (_event, id: number, rating: string) =>
+    setUserRating(id, rating)
+  )
+  ipcMain.handle('user:batchSetRating', (_event, ids: number[], rating: string) =>
+    batchSetUserRating(ids, rating)
   )
   ipcMain.handle('user:updateSettings', (_event, id: number, input: UpdateUserSettingsInput) =>
     updateUserSettings(id, input)

@@ -19,6 +19,8 @@ import { parseTags, toMediaSrc } from '@/lib/utils'
 import { PageHeader, BackLink } from '@/components/layout/PageHeader'
 import { parseTagFilters, stripNavMarkers } from './filters'
 import { AnalysisDetailCard } from './components/AnalysisDetailCard'
+import { RatingPicker } from '@/components/common/RatingBadge'
+import type { ManualRating } from '@shared/rating'
 
 type PostLoadResult = {
   post: DbPost | null
@@ -259,6 +261,16 @@ export default function VideoTagEditPage(): React.JSX.Element {
     }
   }
 
+  const handleSetRating = async (rating: ManualRating): Promise<void> => {
+    try {
+      await window.api.post.setRating(id, rating)
+      setLoadedPost((prev) => (prev && prev.id === id ? { ...prev, rating } : prev))
+      toast.success(rating ? `已设为 ${rating} 级` : '已清除评级')
+    } catch (error) {
+      toast.error(`更新评级失败: ${(error as Error).message}`)
+    }
+  }
+
   return (
     <div className="flex flex-col h-full">
       <PageHeader
@@ -340,6 +352,13 @@ export default function VideoTagEditPage(): React.JSX.Element {
                 )}
                 {reanalyzing ? '分析中…' : '重新分析'}
               </Button>
+            </div>
+
+            <div className="rounded-xl border border-[#E5E5E7] bg-white p-4 space-y-2.5">
+              <span className="text-sm font-medium text-[#1D1D1F]">手动评级</span>
+              <div>
+                <RatingPicker value={post.rating} onChange={handleSetRating} size="md" />
+              </div>
             </div>
 
             <TagSection

@@ -1,3 +1,5 @@
+import { isRatingTier, type RatingFilter } from '@shared/rating'
+
 /** 标签工作台的筛选条件全部存在 URL query 里，此处是唯一的读写约定。 */
 
 /**
@@ -30,6 +32,13 @@ function readNumber(params: URLSearchParams, key: string): number | undefined {
   return Number.isFinite(n) ? n : undefined
 }
 
+function readRatingFilter(params: URLSearchParams): RatingFilter | undefined {
+  const raw = params.get('rating')
+  if (!raw || raw === 'all') return undefined
+  if (raw === 'unrated') return 'unrated'
+  return isRatingTier(raw) ? raw : undefined
+}
+
 export function parseTagFilters(params: URLSearchParams): TagPostFilters {
   const tags = readList(params, 'tags')
   const categories = readList(params, 'cat')
@@ -43,6 +52,7 @@ export function parseTagFilters(params: URLSearchParams): TagPostFilters {
     scenes: scenes.length ? scenes : undefined,
     minLevel: readNumber(params, 'minLevel'),
     maxLevel: readNumber(params, 'maxLevel'),
+    rating: readRatingFilter(params),
     keyword: params.get('q') || undefined,
     sort: (params.get('sort') as TagPostSort | null) || 'downloaded'
   }
@@ -57,6 +67,7 @@ export function countActiveFilters(f: TagPostFilters): number {
     (f.categories?.length || 0) +
     (f.scenes?.length || 0) +
     (f.minLevel !== undefined || f.maxLevel !== undefined ? 1 : 0) +
+    (f.rating && f.rating !== 'all' ? 1 : 0) +
     (f.keyword ? 1 : 0)
   )
 }
