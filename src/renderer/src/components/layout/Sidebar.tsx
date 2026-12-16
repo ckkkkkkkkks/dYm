@@ -6,6 +6,7 @@ import {
   Clapperboard,
   CodeXml,
   Download,
+  Film,
   House,
   LibraryBig,
   Link2,
@@ -102,6 +103,12 @@ export function Sidebar({ developerMode }: SidebarProps): React.JSX.Element {
   const items: NavigationItem[] = [
     { label: '概览', to: '/', icon: House, active: (path) => path === '/' },
     { label: '视频浏览', to: '/browse', icon: Clapperboard },
+    {
+      label: '本地视频',
+      to: '/local',
+      icon: Film,
+      active: (path) => path.startsWith('/local')
+    },
     {
       label: '内容库',
       to: '/library/videos',

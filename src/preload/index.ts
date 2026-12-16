@@ -1,5 +1,5 @@
 /// <reference path="./index.d.ts" />
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { electronAPI } from '@electron-toolkit/preload'
 import type {
   MigrationStatus,
@@ -27,6 +27,11 @@ import type {
 } from '../shared/ai'
 import type { PostAnalysisDetail } from '../shared/analysis'
 import type { PoolStatus } from '../shared/pool'
+import type {
+  LocalVideoImportResult,
+  LocalVideoItem,
+  LocalVideoProgressEvent
+} from '../shared/local-videos'
 
 const dbAPI = {
   execute: (sql: string, params?: unknown[]): Promise<unknown> =>
@@ -508,6 +513,32 @@ const poolAPI = {
   logout: (): Promise<PoolStatus> => ipcRenderer.invoke('pool:logout')
 }
 
+const localVideosAPI = {
+  list: (): Promise<LocalVideoItem[]> => ipcRenderer.invoke('localVideos:list'),
+  pickFiles: (): Promise<LocalVideoImportResult> => ipcRenderer.invoke('localVideos:pickFiles'),
+  pickFolder: (): Promise<LocalVideoImportResult> => ipcRenderer.invoke('localVideos:pickFolder'),
+  importPaths: (paths: string[]): Promise<LocalVideoImportResult> =>
+    ipcRenderer.invoke('localVideos:importPaths', paths),
+  remove: (ids: number[], deleteDiskFiles?: boolean): Promise<number> =>
+    ipcRenderer.invoke('localVideos:remove', ids, deleteDiskFiles),
+  setRating: (id: number, rating: string): Promise<LocalVideoItem | undefined> =>
+    ipcRenderer.invoke('localVideos:setRating', id, rating),
+  batchSetRating: (ids: number[], rating: string): Promise<number> =>
+    ipcRenderer.invoke('localVideos:batchSetRating', ids, rating),
+  openFolder: (id: number): Promise<void> => ipcRenderer.invoke('localVideos:openFolder', id),
+  analyze: (ids: number[], providerId?: string | null): Promise<{ started: number }> =>
+    ipcRenderer.invoke('localVideos:analyze', ids, providerId),
+  stopAnalysis: (): Promise<void> => ipcRenderer.invoke('localVideos:stopAnalysis'),
+  getAnalyzingIds: (): Promise<number[]> => ipcRenderer.invoke('localVideos:getAnalyzingIds'),
+  getPathForFile: (file: File): string => webUtils.getPathForFile(file),
+  onProgress: (callback: (event: LocalVideoProgressEvent) => void): (() => void) => {
+    const handler = (_e: Electron.IpcRendererEvent, data: LocalVideoProgressEvent): void =>
+      callback(data)
+    ipcRenderer.on('localVideos:progress', handler)
+    return () => ipcRenderer.removeListener('localVideos:progress', handler)
+  }
+}
+
 const api = {
   db: dbAPI,
   settings: settingsAPI,
@@ -535,7 +566,8 @@ const api = {
   scripts: scriptsAPI,
   storage: storageAPI,
   panel: panelAPI,
-  pool: poolAPI
+  pool: poolAPI,
+  localVideos: localVideosAPI
 }
 
 if (process.contextIsolated) {

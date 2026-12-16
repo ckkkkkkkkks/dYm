@@ -222,6 +222,37 @@ export function initDatabase(): void {
   initStorageSchema(database)
 
   // 初始化默认设置
+  // 本地导入视频表（独立播放器与 AI 分析，不混入创作者/作品库）
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS local_videos (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      file_path TEXT UNIQUE NOT NULL,
+      title TEXT NOT NULL,
+      folder TEXT NOT NULL DEFAULT '',
+      cover_path TEXT NOT NULL DEFAULT '',
+      file_size INTEGER DEFAULT 0,
+      duration REAL DEFAULT 0,
+      width INTEGER DEFAULT 0,
+      height INTEGER DEFAULT 0,
+      rating TEXT DEFAULT '',
+      analysis_status TEXT DEFAULT 'idle',
+      analysis_error TEXT,
+      analysis_model TEXT,
+      analysis_summary TEXT,
+      analysis_content TEXT,
+      analysis_category TEXT,
+      analysis_scene TEXT,
+      analysis_content_level INTEGER,
+      analysis_tags TEXT,
+      analysis_chapters TEXT,
+      analysis_transcript TEXT,
+      analyzed_at INTEGER,
+      created_at INTEGER DEFAULT (strftime('%s', 'now')),
+      updated_at INTEGER DEFAULT (strftime('%s', 'now'))
+    )
+  `)
+  database.exec(`CREATE INDEX IF NOT EXISTS idx_local_videos_rating ON local_videos(rating)`)
+
   const defaultSettings = [
     { key: 'douyin_cookie', value: '' },
     { key: 'bilibili_cookie', value: '' },

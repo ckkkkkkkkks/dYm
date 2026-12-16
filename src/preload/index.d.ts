@@ -17,6 +17,11 @@ import type {
 } from '../shared/ai'
 import type { PostAnalysisDetail } from '../shared/analysis'
 import type { PoolStatus } from '../shared/pool'
+import type {
+  LocalVideoImportResult,
+  LocalVideoItem,
+  LocalVideoProgressEvent
+} from '../shared/local-videos'
 import type { RatingFilter } from '../shared/rating'
 import type {
   MigrationStatus,
@@ -900,6 +905,22 @@ declare global {
     startPrune: (fraction: number) => Promise<void>
   }
 
+  interface LocalVideosAPI {
+    list: () => Promise<LocalVideoItem[]>
+    pickFiles: () => Promise<LocalVideoImportResult>
+    pickFolder: () => Promise<LocalVideoImportResult>
+    importPaths: (paths: string[]) => Promise<LocalVideoImportResult>
+    remove: (ids: number[], deleteDiskFiles?: boolean) => Promise<number>
+    setRating: (id: number, rating: string) => Promise<LocalVideoItem | undefined>
+    batchSetRating: (ids: number[], rating: string) => Promise<number>
+    openFolder: (id: number) => Promise<void>
+    analyze: (ids: number[], providerId?: string | null) => Promise<{ started: number }>
+    stopAnalysis: () => Promise<void>
+    getAnalyzingIds: () => Promise<number[]>
+    getPathForFile: (file: File) => string
+    onProgress: (callback: (event: LocalVideoProgressEvent) => void) => () => void
+  }
+
   interface API {
     db: DatabaseAPI
     settings: SettingsAPI
@@ -928,6 +949,7 @@ declare global {
     storage: StorageAPI
     panel: PanelAPI
     pool: PoolAPI
+    localVideos: LocalVideosAPI
   }
 
   interface Window {

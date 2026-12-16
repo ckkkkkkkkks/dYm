@@ -1,0 +1,226 @@
+import { getDatabase } from './connection'
+import { normalizeRating } from '../../shared/rating'
+import type { AnalysisChapter, TranscriptSegment } from '../../shared/analysis'
+import type { LocalVideoAnalysisStatus } from '../../shared/local-videos'
+
+export interface DbLocalVideoRow {
+  id: number
+  file_path: string
+  title: string
+  folder: string
+  cover_path: string
+  file_size: number
+  duration: number
+  width: number
+  height: number
+  rating: string
+  analysis_status: LocalVideoAnalysisStatus
+  analysis_error: string | null
+  analysis_model: string | null
+  analysis_summary: string | null
+  analysis_content: string | null
+  analysis_category: string | null
+  analysis_scene: string | null
+  analysis_content_level: number | null
+  analysis_tags: string | null
+  analysis_chapters: string | null
+  analysis_transcript: string | null
+  analyzed_at: number | null
+  created_at: number
+  updated_at: number
+}
+
+export interface CreateLocalVideoInput {
+  file_path: string
+  title: string
+  folder: string
+  cover_path?: string
+  file_size?: number
+  duration?: number
+  width?: number
+  height?: number
+}
+
+export interface SaveLocalVideoAnalysisInput {
+  model: string
+  summary: string
+  content: string
+  category: string
+  scene: string
+  contentLevel: number
+  tags: string[]
+  chapters: AnalysisChapter[]
+  transcript: TranscriptSegment[]
+  duration?: number
+  width?: number
+  height?: number
+}
+
+export function listLocalVideoRows(): DbLocalVideoRow[] {
+  return getDatabase()
+    .prepare('SELECT * FROM local_videos ORDER BY created_at DESC, id DESC')
+    .all() as DbLocalVideoRow[]
+}
+
+export function getLocalVideoRowById(id: number): DbLocalVideoRow | undefined {
+  return getDatabase()
+    .prepare('SELECT * FROM local_videos WHERE id = ?')
+    .get(id) as DbLocalVideoRow | undefined
+}
+
+export function getLocalVideoRowByPath(filePath: string): DbLocalVideoRow | undefined {
+  return getDatabase()
+    .prepare('SELECT * FROM local_videos WHERE file_path = ?')
+    .get(filePath) as DbLocalVideoRow | undefined
+}
+
+export function insertLocalVideo(input: CreateLocalVideoInput): DbLocalVideoRow {
+  const db = getDatabase()
+  const info = db
+    .prepare(
+      `INSERT INTO local_videos (file_path, title, folder, cover_path, file_size, duration, width, height)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      input.file_path,
+      input.title,
+      input.folder,
+      input.cover_path || '',
+      input.file_size || 0,
+      input.duration || 0,
+      input.width || 0,
+      input.height || 0
+    )
+  return getLocalVideoRowById(Number(info.lastInsertRowid))!
+}
+
+export function updateLocalVideoMeta(
+  id: number,
+  patch: { cover_path?: string; duration?: number; width?: number; height?: number; file_size?: number }
+): void {
+  const fields: string[] = []
+  const values: unknown[] = []
+  if (patch.cover_path !== undefined) {
+    fields.push('cover_path = ?')
+    values.push(patch.cover_path)
+  }
+  if (patch.duration !== undefined) {
+    fields.push('duration = ?')
+    values.push(patch.duration)
+  }
+  if (patch.width !== undefined) {
+    fields.push('width = ?')
+    values.push(patch.width)
+  }
+  if (patch.height !== undefined) {
+    fields.push('height = ?')
+    values.push(patch.height)
+  }
+  if (patch.file_size !== undefined) {
+    fields.push('file_size = ?')
+    values.push(patch.file_size)
+  }
+  if (!fields.length) return
+  fields.push("updated_at = strftime('%s', 'now')")
+  values.push(id)
+  getDatabase()
+    .prepare(`UPDATE local_videos SET ${fields.join(', ')} WHERE id = ?`)
+    .run(...values)
+}
+
+export function setLocalVideoRating(id: number, rating: string): DbLocalVideoRow | undefined {
+  const normalized = normalizeRating(rating)
+  getDatabase()
+    .prepare(
+      "UPDATE local_videos SET rating = ?, updated_at = strftime('%s', 'now') WHERE id = ?"
+    )
+    .run(normalized, id)
+  return getLocalVideoRowById(id)
+}
+
+export function batchSetLocalVideoRating(ids: number[], rating: string): number {
+  if (!ids.length) return 0
+  const normalized = normalizeRating(rating)
+  const placeholders = ids.map(() => '?').join(',')
+  const info = getDatabase()
+    .prepare(
+      `UPDATE local_videos SET rating = ?, updated_at = strftime('%s', 'now') WHERE id IN (${placeholders})`
+    )
+    .run(normalized, ...ids)
+  return info.changes
+}
+
+export function setLocalVideoAnalysisStatus(
+  id: number,
+  status: LocalVideoAnalysisStatus,
+  error: string | null = null
+): void {
+  getDatabase()
+    .prepare(
+      `UPDATE local_videos
+       SET analysis_status = ?, analysis_error = ?, updated_at = strftime('%s', 'now')
+       WHERE id = ?`
+    )
+    .run(status, error, id)
+}
+
+export function saveLocalVideoAnalysis(id: number, input: SaveLocalVideoAnalysisInput): void {
+  const now = Date.now()
+  getDatabase()
+    .prepare(
+      `UPDATE local_videos
+       SET analysis_status = 'done',
+           analysis_error = NULL,
+           analysis_model = ?,
+           analysis_summary = ?,
+           analysis_content = ?,
+           analysis_category = ?,
+           analysis_scene = ?,
+           analysis_content_level = ?,
+           analysis_tags = ?,
+           analysis_chapters = ?,
+           analysis_transcript = ?,
+           duration = CASE WHEN ? > 0 THEN ? ELSE duration END,
+           width = CASE WHEN ? > 0 THEN ? ELSE width END,
+           height = CASE WHEN ? > 0 THEN ? ELSE height END,
+           analyzed_at = ?,
+           updated_at = strftime('%s', 'now')
+       WHERE id = ?`
+    )
+    .run(
+      input.model,
+      input.summary,
+      input.content,
+      input.category,
+      input.scene,
+      input.contentLevel,
+      JSON.stringify(input.tags),
+      JSON.stringify(input.chapters),
+      JSON.stringify(input.transcript),
+      input.duration ?? 0,
+      input.duration ?? 0,
+      input.width ?? 0,
+      input.width ?? 0,
+      input.height ?? 0,
+      input.height ?? 0,
+      now,
+      id
+    )
+}
+
+export function resetStaleLocalVideoAnalysis(): void {
+  getDatabase().exec(
+    "UPDATE local_videos SET analysis_status = 'idle' WHERE analysis_status = 'analyzing'"
+  )
+}
+
+export function deleteLocalVideoRows(ids: number[]): DbLocalVideoRow[] {
+  if (!ids.length) return []
+  const placeholders = ids.map(() => '?').join(',')
+  const db = getDatabase()
+  const rows = db
+    .prepare(`SELECT * FROM local_videos WHERE id IN (${placeholders})`)
+    .all(...ids) as DbLocalVideoRow[]
+  db.prepare(`DELETE FROM local_videos WHERE id IN (${placeholders})`).run(...ids)
+  return rows
+}
