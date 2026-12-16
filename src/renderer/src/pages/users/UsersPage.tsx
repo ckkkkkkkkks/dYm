@@ -1353,7 +1353,7 @@ export default function UsersPage() {
                 try {
                   const res = await window.api.files.getUserPosts(editingUser.id, 1, 1, {
                     field: 'create_time',
-                    order: 'desc'
+                    order: 'DESC'
                   })
                   const latest = res.posts[0]
                   if (!latest || !latest.create_time) {
