@@ -152,14 +152,8 @@ export default function LocalVideosPage(): React.JSX.Element {
   const filteredVideos = useMemo(() => {
     const q = search.trim().toLowerCase()
     return videos.filter((v) => {
-      if (ratingFilter === 'rated' && !v.rating) return false
       if (ratingFilter === 'unrated' && v.rating) return false
-      if (
-        ratingFilter !== 'all' &&
-        ratingFilter !== 'rated' &&
-        ratingFilter !== 'unrated' &&
-        v.rating !== ratingFilter
-      ) {
+      if (ratingFilter !== 'all' && ratingFilter !== 'unrated' && v.rating !== ratingFilter) {
         return false
       }
       if (analysisFilter === 'done' && v.analysis_status !== 'done') return false
