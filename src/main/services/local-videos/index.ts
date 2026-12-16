@@ -2,7 +2,7 @@ import { app, BrowserWindow, dialog, shell } from 'electron'
 import { createHash } from 'crypto'
 import { existsSync, mkdirSync, readdirSync, statSync, type Dirent, type Stats } from 'fs'
 import { rm } from 'fs/promises'
-import { basename, dirname, extname, join, parse, resolve } from 'path'
+import { basename, dirname, extname, join, parse, resolve, sep } from 'path'
 import {
   batchSetLocalVideoRating,
   deleteLocalVideoRows,
@@ -17,7 +17,8 @@ import {
   updateLocalVideoMeta,
   type DbLocalVideoRow
 } from '../../database'
-import { toUrlPath } from '../media'
+import { getDownloadPath, toUrlPath } from '../media'
+import { getLiveOutputPath } from '../live/recorder'
 import { getVideoCoverFrameSeconds } from '../download/video-cover'
 import { getAnalysisSettings } from '../ai/queue'
 import { createClientFor, resolveProvider } from '../ai/providers'
@@ -126,14 +127,34 @@ function isVideoFilePath(filePath: string): boolean {
   return LOCAL_VIDEO_EXTENSIONS.has(extname(filePath).toLowerCase())
 }
 
+function getManagedExcludedRoots(): string[] {
+  const roots: string[] = []
+  for (const getter of [getDownloadPath, getLiveOutputPath]) {
+    try {
+      const p = getter()
+      if (p && p.trim()) roots.push(resolve(p).toLowerCase())
+    } catch {
+      /* ignore */
+    }
+  }
+  return roots
+}
+
+function isInsideExcludedRoot(absPath: string, excludedRoots: string[]): boolean {
+  const lower = absPath.toLowerCase()
+  return excludedRoots.some((root) => lower === root || lower.startsWith(root + sep))
+}
+
 function collectVideoFilesFromPaths(rawPaths: string[]): string[] {
   const seen = new Set<string>()
   const result: string[] = []
+  const excludedRoots = getManagedExcludedRoots()
 
-  const walk = (target: string, depth: number): void => {
+  const walk = (target: string, depth: number, skipManaged: boolean): void => {
     if (depth > 8) return
     const abs = resolve(target)
     if (seen.has(abs) || !existsSync(abs)) return
+    if (skipManaged && isInsideExcludedRoot(abs, excludedRoots)) return
     let st: Stats
     try {
       st = statSync(abs)
@@ -157,12 +178,17 @@ function collectVideoFilesFromPaths(rawPaths: string[]): string[] {
     }
     for (const entry of entries) {
       if (entry.name.startsWith('.') || entry.name === 'node_modules') continue
-      walk(join(abs, entry.name), depth + 1)
+      walk(join(abs, entry.name), depth + 1, true)
     }
   }
 
   for (const p of rawPaths) {
-    if (p && p.trim()) walk(p.trim(), 0)
+    if (p && p.trim()) {
+      const abs = resolve(p.trim())
+      // 如果用户选的是整个上级目录，递归时自动跳过 dYm 自己的下载目录和直播录制目录
+      const isDir = existsSync(abs) && statSync(abs).isDirectory()
+      walk(abs, 0, isDir)
+    }
   }
   return result
 }

@@ -8,8 +8,10 @@ import {
   ChevronUp,
   CircleAlert,
   FileVideo,
+  Folder,
   FolderOpen,
   FolderPlus,
+  LayoutGrid,
   Loader2,
   Maximize,
   Pause,
@@ -85,6 +87,10 @@ export default function LocalVideosPage(): React.JSX.Element {
   const [search, setSearch] = useState('')
   const [ratingFilter, setRatingFilter] = useState<RatingFilter>('all')
   const [analysisFilter, setAnalysisFilter] = useState<AnalysisFilter>('all')
+  const [selectedFolder, setSelectedFolder] = useState<string>('')
+  const [groupByFolder, setGroupByFolder] = useState(true)
+  const [showFolderSidebar, setShowFolderSidebar] = useState(true)
+  const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(new Set())
   const [stageMap, setStageMap] = useState<Record<number, string>>({})
   const [metaPending, setMetaPending] = useState(0)
   const [activeVideoId, setActiveVideoId] = useState<number | null>(null)
@@ -158,9 +164,56 @@ export default function LocalVideosPage(): React.JSX.Element {
     return () => unsubscribe()
   }, [loadVideos])
 
+  const folderEntries = useMemo(() => {
+    const map = new Map<
+      string,
+      { folder: string; name: string; count: number; unanalyzedIds: number[]; allIds: number[] }
+    >()
+    for (const v of videos) {
+      const key = v.folder || ''
+      let entry = map.get(key)
+      if (!entry) {
+        entry = {
+          folder: key,
+          name: folderBasename(key) || '未分类目录',
+          count: 0,
+          unanalyzedIds: [],
+          allIds: []
+        }
+        map.set(key, entry)
+      }
+      entry.count++
+      entry.allIds.push(v.id)
+      if (v.analysis_status === 'idle' || v.analysis_status === 'failed') {
+        entry.unanalyzedIds.push(v.id)
+      }
+    }
+    const list = Array.from(map.values()).sort((a, b) =>
+      a.name.localeCompare(b.name, 'zh-CN', { numeric: true })
+    )
+    const nameCounts = new Map<string, number>()
+    for (const item of list) nameCounts.set(item.name, (nameCounts.get(item.name) ?? 0) + 1)
+    return list.map((item) => {
+      const duplicated = (nameCounts.get(item.name) ?? 0) > 1
+      const parts = item.folder.replace(/[\\/]+$/, '').split(/[\\/]/)
+      const parent = parts.length >= 2 ? parts[parts.length - 2] : ''
+      return {
+        ...item,
+        displayName: duplicated && parent ? `${parent} / ${item.name}` : item.name
+      }
+    })
+  }, [videos])
+
+  useEffect(() => {
+    if (selectedFolder && !folderEntries.some((f) => f.folder === selectedFolder)) {
+      setSelectedFolder('')
+    }
+  }, [selectedFolder, folderEntries])
+
   const filteredVideos = useMemo(() => {
     const q = search.trim().toLowerCase()
     return videos.filter((v) => {
+      if (selectedFolder && (v.folder || '') !== selectedFolder) return false
       if (ratingFilter === 'unrated' && v.rating) return false
       if (ratingFilter !== 'all' && ratingFilter !== 'unrated' && v.rating !== ratingFilter) {
         return false
@@ -189,7 +242,34 @@ export default function LocalVideosPage(): React.JSX.Element {
       }
       return true
     })
-  }, [videos, search, ratingFilter, analysisFilter])
+  }, [videos, selectedFolder, search, ratingFilter, analysisFilter])
+
+  const groupedFolders = useMemo(() => {
+    const map = new Map<string, LocalVideoItem[]>()
+    for (const v of filteredVideos) {
+      const key = v.folder || ''
+      const arr = map.get(key)
+      if (arr) arr.push(v)
+      else map.set(key, [v])
+    }
+    const labelMap = new Map(folderEntries.map((f) => [f.folder, f.displayName]))
+    return Array.from(map.entries())
+      .map(([folder, items]) => ({
+        folder,
+        label: labelMap.get(folder) || folderBasename(folder) || '未分类目录',
+        items
+      }))
+      .sort((a, b) => a.label.localeCompare(b.label, 'zh-CN', { numeric: true }))
+  }, [filteredVideos, folderEntries])
+
+  const toggleFolderCollapsed = (folder: string): void => {
+    setCollapsedFolders((prev) => {
+      const next = new Set(prev)
+      if (next.has(folder)) next.delete(folder)
+      else next.add(folder)
+      return next
+    })
+  }
 
   const analyzingCount = useMemo(
     () => videos.filter((v) => v.analysis_status === 'analyzing').length,
@@ -660,8 +740,132 @@ export default function LocalVideosPage(): React.JSX.Element {
               </button>
             ))}
           </div>
+
+          <div className="flex-1" />
+
+          {folderEntries.length > 0 && (
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShowFolderSidebar((v) => !v)}
+                className={`flex h-8 items-center gap-1.5 rounded-[7px] border px-2.5 text-xs transition-colors ${
+                  showFolderSidebar
+                    ? 'border-[#0A84FF]/40 bg-[#E8F0FE] font-medium text-[#0A84FF]'
+                    : 'border-[var(--border)] bg-white text-[var(--text-secondary)] hover:bg-[var(--surface-muted)]'
+                }`}
+                title="显示或隐藏左侧文件夹栏"
+              >
+                <Folder size={13} />
+                目录栏 ({folderEntries.length})
+              </button>
+              {!selectedFolder && (
+                <button
+                  type="button"
+                  onClick={() => setGroupByFolder((v) => !v)}
+                  className={`flex h-8 items-center gap-1.5 rounded-[7px] border px-2.5 text-xs transition-colors ${
+                    groupByFolder
+                      ? 'border-[#0A84FF]/40 bg-[#E8F0FE] font-medium text-[#0A84FF]'
+                      : 'border-[var(--border)] bg-white text-[var(--text-secondary)] hover:bg-[var(--surface-muted)]'
+                  }`}
+                  title="切换按文件夹分组收纳 / 平铺视图"
+                >
+                  <LayoutGrid size={13} />
+                  {groupByFolder ? '按文件夹分组' : '平铺视图'}
+                </button>
+              )}
+            </div>
+          )}
         </div>
       </div>
+
+      {/* 主体：左侧文件夹收纳栏 + 右侧视频区 */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {showFolderSidebar && folderEntries.length > 0 && (
+          <aside className="flex w-[228px] shrink-0 flex-col border-r border-[var(--border)] bg-[var(--surface)]/70">
+            <div className="flex items-center justify-between px-3.5 py-2.5 text-[11px] font-semibold text-[var(--text-tertiary)]">
+              <span>文件夹收纳</span>
+              <span>{folderEntries.length} 个目录</span>
+            </div>
+            <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 pb-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedFolder('')
+                  setSelectedIds(new Set())
+                }}
+                className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors ${
+                  selectedFolder === ''
+                    ? 'bg-[#E8F0FE] font-semibold text-[#0A84FF]'
+                    : 'text-[var(--text-primary)] hover:bg-[var(--surface-muted)]'
+                }`}
+              >
+                <FolderOpen size={14} className="shrink-0" />
+                <span className="min-w-0 flex-1 truncate">全部视频</span>
+                <span className="shrink-0 font-mono text-[11px] opacity-75">{videos.length}</span>
+              </button>
+              {folderEntries.map((entry) => {
+                const active = selectedFolder === entry.folder
+                return (
+                  <div
+                    key={entry.folder || '__root__'}
+                    className={`group flex items-center gap-1 rounded-lg px-2 py-1.5 transition-colors ${
+                      active
+                        ? 'bg-[#E8F0FE] text-[#0A84FF]'
+                        : 'text-[var(--text-primary)] hover:bg-[var(--surface-muted)]'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      title={entry.folder}
+                      onClick={() => {
+                        setSelectedFolder(entry.folder)
+                        setSelectedIds(new Set())
+                      }}
+                      className="flex min-w-0 flex-1 items-center gap-2 text-left text-xs"
+                    >
+                      <Folder
+                        size={14}
+                        className={`shrink-0 ${active ? 'text-[#0A84FF]' : 'text-[var(--text-tertiary)]'}`}
+                      />
+                      <span className={`min-w-0 flex-1 truncate ${active ? 'font-semibold' : ''}`}>
+                        {entry.displayName}
+                      </span>
+                      <span className="shrink-0 font-mono text-[11px] opacity-70">
+                        {entry.count}
+                      </span>
+                    </button>
+                    <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex">
+                      {entry.unanalyzedIds.length > 0 && (
+                        <button
+                          type="button"
+                          title={`AI 分析该目录未分析的 ${entry.unanalyzedIds.length} 个视频`}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            void handleAnalyzeIds(entry.unanalyzedIds)
+                          }}
+                          className="rounded p-1 text-[var(--text-secondary)] hover:bg-white hover:text-[#0A84FF]"
+                        >
+                          <Sparkles size={12} />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        title="移出该文件夹下的全部视频"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          openRemoveDialog(entry.allIds)
+                        }}
+                        className="rounded p-1 text-[var(--text-secondary)] hover:bg-white hover:text-[#FF3B30]"
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          </aside>
+        )}
 
       {/* Grid */}
       <main
@@ -710,123 +914,134 @@ export default function LocalVideosPage(): React.JSX.Element {
               )}
             </div>
           </div>
-        ) : (
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(176px,1fr))] gap-4">
-            {filteredVideos.map((video) => {
-              const isSelected = selectedIds.has(video.id)
-              const isAnalyzing = video.analysis_status === 'analyzing'
-              const level = video.analysis_content_level
-              const levelPill =
-                level == null
-                  ? null
-                  : level >= 8
-                    ? 'bg-[var(--success-soft)] text-[var(--success)]'
-                    : level >= 5
-                      ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                      : 'bg-[var(--surface-muted)] text-[var(--text-secondary)]'
-
+        ) : !selectedFolder && groupByFolder ? (
+          <div className="space-y-5">
+            {groupedFolders.map((group) => {
+              const collapsed = collapsedFolders.has(group.folder)
+              const unanalyzedInGroup = group.items
+                .filter((v) => v.analysis_status === 'idle' || v.analysis_status === 'failed')
+                .map((v) => v.id)
               return (
-                <button
-                  key={video.id}
-                  type="button"
-                  data-local-video-id={video.id}
-                  onClick={(e) => handleCardClick(video, e)}
-                  className={`group flex min-w-0 flex-col gap-2 rounded-xl border bg-[var(--surface)] p-2 text-left transition ${
-                    isSelected
-                      ? 'border-[#0A84FF] ring-2 ring-[#0A84FF]/30 bg-[#F0F7FF]/60'
-                      : 'border-[var(--border)] hover:border-[#0A84FF]/40 hover:shadow-sm'
-                  }`}
+                <section
+                  key={group.folder || '__root__'}
+                  className="rounded-xl border border-[var(--border)] bg-[var(--surface)]/60"
                 >
-                  <div className="relative aspect-video overflow-hidden rounded-lg bg-[#1D1D1F]">
-                    {video.cover_url_path ? (
-                      <img
-                        src={toMediaSrc(video.cover_url_path)}
-                        alt=""
-                        loading="lazy"
-                        draggable={false}
-                        className="h-full w-full object-cover select-none"
-                      />
-                    ) : (
-                      <div className="grid h-full place-items-center text-white/40">
-                        <Video size={28} />
-                      </div>
-                    )}
-                    <div className="absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/65 to-transparent" />
-                    {video.duration > 0 && (
-                      <span className="absolute bottom-1.5 right-1.5 rounded bg-black/55 px-1.5 py-0.5 font-mono text-[10px] font-medium text-white">
-                        {fmtTime(video.duration)}
-                      </span>
-                    )}
-                    {isAnalyzing && (
-                      <span className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-[#0A84FF]/90 px-1.5 py-0.5 text-[10px] font-medium text-white">
-                        <Loader2 size={10} className="animate-spin" />
-                        {stageMap[video.id] || '分析中'}
-                      </span>
-                    )}
-                    {video.analysis_status === 'failed' && (
-                      <span className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-[#FF3B30]/90 px-1.5 py-0.5 text-[10px] font-medium text-white">
-                        <CircleAlert size={10} />
-                        分析失败
-                      </span>
-                    )}
-                    {isSelected ? (
-                      <span className="absolute right-1.5 top-1.5 grid h-5 w-5 place-items-center rounded-full bg-[#0A84FF] text-white shadow">
-                        <Check size={12} strokeWidth={2.5} />
-                      </span>
-                    ) : selectedIds.size > 0 ? (
-                      <span className="absolute right-1.5 top-1.5 h-5 w-5 rounded-full border-2 border-white/85 bg-black/25" />
-                    ) : (
-                      <span className="absolute inset-0 grid place-items-center bg-black/0 text-white opacity-0 transition group-hover:bg-black/25 group-hover:opacity-100">
-                        <span className="grid h-10 w-10 place-items-center rounded-full bg-white/90 text-[#1D1D1F]">
-                          <Play size={18} className="ml-0.5" />
-                        </span>
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="flex min-w-0 flex-col gap-1 px-0.5">
-                    <p
-                      className="truncate text-xs font-medium text-[var(--text-primary)]"
-                      title={video.title}
+                  <div
+                    data-no-marquee
+                    className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => toggleFolderCollapsed(group.folder)}
+                      className="flex min-w-0 flex-1 items-center gap-2 text-left"
                     >
-                      {video.title}
-                    </p>
-                    <div className="flex items-center gap-1">
-                      <span
-                        className="min-w-0 flex-1 truncate text-[11px] text-[var(--text-tertiary)]"
-                        title={video.folder}
-                      >
-                        {folderBasename(video.folder) || '本地文件'}
+                      {collapsed ? (
+                        <ChevronRight size={15} className="shrink-0 text-[var(--text-tertiary)]" />
+                      ) : (
+                        <ChevronDown size={15} className="shrink-0 text-[var(--text-tertiary)]" />
+                      )}
+                      <Folder size={15} className="shrink-0 text-[#0A84FF]" />
+                      <span className="truncate text-sm font-semibold text-[var(--text-primary)]">
+                        {group.label}
                       </span>
-                      <RatingBadge rating={video.rating} size="xs" />
-                      {levelPill && (
+                      <span className="shrink-0 rounded-full bg-[var(--surface-muted)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
+                        {group.items.length}
+                      </span>
+                      {group.folder && (
                         <span
-                          className={`rounded px-1 text-[10px] font-semibold ${levelPill}`}
-                          title="AI 内容评分"
+                          className="hidden min-w-0 truncate text-[11px] text-[var(--text-tertiary)] md:inline"
+                          title={group.folder}
                         >
-                          ★ {level}
+                          {group.folder}
                         </span>
                       )}
+                    </button>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedFolder(group.folder)}
+                        className="rounded-md border border-[var(--border)] bg-white px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--surface-muted)]"
+                      >
+                        仅看此目录
+                      </button>
+                      {unanalyzedInGroup.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => void handleAnalyzeIds(unanalyzedInGroup)}
+                          className="flex items-center gap-1 rounded-md bg-[#E8F0FE] px-2 py-1 text-[11px] font-medium text-[#0A84FF] hover:bg-[#D2E3FC]"
+                        >
+                          <Sparkles size={11} />
+                          分析本目录 ({unanalyzedInGroup.length})
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => openRemoveDialog(group.items.map((v) => v.id))}
+                        className="rounded-md border border-[#FF3B30]/30 bg-white px-2 py-1 text-[11px] text-[#FF3B30] hover:bg-[#FF3B30]/10"
+                      >
+                        移出目录
+                      </button>
                     </div>
-                    {video.analysis_tags.length > 0 && (
-                      <div className="flex gap-1 overflow-hidden">
-                        {video.analysis_tags.slice(0, 3).map((tag) => (
-                          <span
-                            key={tag}
-                            className="max-w-full truncate rounded bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]"
-                          >
-                            {tag}
-                          </span>
-                        ))}
-                      </div>
-                    )}
                   </div>
-                </button>
+                  {!collapsed && (
+                    <div className="grid grid-cols-[repeat(auto-fill,minmax(176px,1fr))] gap-3.5 border-t border-[var(--border)] p-3.5">
+                      {group.items.map((video) => (
+                        <LocalVideoCard
+                          key={video.id}
+                          video={video}
+                          isSelected={selectedIds.has(video.id)}
+                          multiSelectMode={selectedIds.size > 0}
+                          stageText={stageMap[video.id]}
+                          onClick={handleCardClick}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </section>
               )
             })}
           </div>
+        ) : (
+          <div className="space-y-3">
+            {selectedFolder && (
+              <div
+                data-no-marquee
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-xs"
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <FolderOpen size={14} className="shrink-0 text-[#0A84FF]" />
+                  <span className="font-semibold text-[var(--text-primary)]">
+                    {folderBasename(selectedFolder)}
+                  </span>
+                  <span className="truncate text-[11px] text-[var(--text-tertiary)]">
+                    {selectedFolder}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedFolder('')}
+                  className="shrink-0 text-xs text-[#0A84FF] hover:underline"
+                >
+                  返回全部目录
+                </button>
+              </div>
+            )}
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(176px,1fr))] gap-4">
+              {filteredVideos.map((video) => (
+                <LocalVideoCard
+                  key={video.id}
+                  video={video}
+                  isSelected={selectedIds.has(video.id)}
+                  multiSelectMode={selectedIds.size > 0}
+                  stageText={stageMap[video.id]}
+                  onClick={handleCardClick}
+                />
+              ))}
+            </div>
+          </div>
         )}
       </main>
+      </div>
 
       {marqueeRect && (
         <div
@@ -959,6 +1174,126 @@ export default function LocalVideosPage(): React.JSX.Element {
         </DialogContent>
       </Dialog>
     </div>
+  )
+}
+
+function LocalVideoCard({
+  video,
+  isSelected,
+  multiSelectMode,
+  stageText,
+  onClick
+}: {
+  video: LocalVideoItem
+  isSelected: boolean
+  multiSelectMode: boolean
+  stageText?: string
+  onClick: (video: LocalVideoItem, event: React.MouseEvent) => void
+}): React.JSX.Element {
+  const isAnalyzing = video.analysis_status === 'analyzing'
+  const level = video.analysis_content_level
+  const levelPill =
+    level == null
+      ? null
+      : level >= 8
+        ? 'bg-[var(--success-soft)] text-[var(--success)]'
+        : level >= 5
+          ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+          : 'bg-[var(--surface-muted)] text-[var(--text-secondary)]'
+
+  return (
+    <button
+      type="button"
+      data-local-video-id={video.id}
+      onClick={(e) => onClick(video, e)}
+      className={`group flex min-w-0 flex-col gap-2 rounded-xl border bg-[var(--surface)] p-2 text-left transition ${
+        isSelected
+          ? 'border-[#0A84FF] ring-2 ring-[#0A84FF]/30 bg-[#F0F7FF]/60'
+          : 'border-[var(--border)] hover:border-[#0A84FF]/40 hover:shadow-sm'
+      }`}
+    >
+      <div className="relative aspect-video overflow-hidden rounded-lg bg-[#1D1D1F]">
+        {video.cover_url_path ? (
+          <img
+            src={toMediaSrc(video.cover_url_path)}
+            alt=""
+            loading="lazy"
+            draggable={false}
+            className="h-full w-full object-cover select-none"
+          />
+        ) : (
+          <div className="grid h-full place-items-center text-white/40">
+            <Video size={28} />
+          </div>
+        )}
+        <div className="absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/65 to-transparent" />
+        {video.duration > 0 && (
+          <span className="absolute bottom-1.5 right-1.5 rounded bg-black/55 px-1.5 py-0.5 font-mono text-[10px] font-medium text-white">
+            {fmtTime(video.duration)}
+          </span>
+        )}
+        {isAnalyzing && (
+          <span className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-[#0A84FF]/90 px-1.5 py-0.5 text-[10px] font-medium text-white">
+            <Loader2 size={10} className="animate-spin" />
+            {stageText || '分析中'}
+          </span>
+        )}
+        {video.analysis_status === 'failed' && (
+          <span className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-[#FF3B30]/90 px-1.5 py-0.5 text-[10px] font-medium text-white">
+            <CircleAlert size={10} />
+            分析失败
+          </span>
+        )}
+        {isSelected ? (
+          <span className="absolute right-1.5 top-1.5 grid h-5 w-5 place-items-center rounded-full bg-[#0A84FF] text-white shadow">
+            <Check size={12} strokeWidth={2.5} />
+          </span>
+        ) : multiSelectMode ? (
+          <span className="absolute right-1.5 top-1.5 h-5 w-5 rounded-full border-2 border-white/85 bg-black/25" />
+        ) : (
+          <span className="absolute inset-0 grid place-items-center bg-black/0 text-white opacity-0 transition group-hover:bg-black/25 group-hover:opacity-100">
+            <span className="grid h-10 w-10 place-items-center rounded-full bg-white/90 text-[#1D1D1F]">
+              <Play size={18} className="ml-0.5" />
+            </span>
+          </span>
+        )}
+      </div>
+
+      <div className="flex min-w-0 flex-col gap-1 px-0.5">
+        <p className="truncate text-xs font-medium text-[var(--text-primary)]" title={video.title}>
+          {video.title}
+        </p>
+        <div className="flex items-center gap-1">
+          <span
+            className="min-w-0 flex-1 truncate text-[11px] text-[var(--text-tertiary)]"
+            title={video.folder}
+          >
+            {folderBasename(video.folder) || '本地文件'}
+          </span>
+          <RatingBadge rating={video.rating} size="xs" />
+          {levelPill && (
+            <span
+              className={`rounded px-1 text-[10px] font-semibold ${levelPill}`}
+              title="AI 内容评分"
+            >
+              ★ {level}
+            </span>
+          )}
+        </div>
+        {video.analysis_tags.length > 0 && (
+          <div className="flex gap-1 overflow-hidden">
+            {video.analysis_tags.slice(0, 3).map((tag) => (
+              <span
+                key={tag}
+                className="max-w-full truncate rounded bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]"
+              >
+                {tag}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+    </button>
   )
 }
 
