@@ -1034,7 +1034,16 @@ export default function TagWorkbenchPrototype(): React.JSX.Element {
         onDone={() => void loadPosts(1)}
       />
       {detailPost && (
-        <MediaViewer post={detailPost} open={viewerOpen} onOpenChange={setViewerOpen} />
+        <MediaViewer
+          post={detailPost}
+          open={viewerOpen}
+          onOpenChange={setViewerOpen}
+          onPostRated={(postId, rating) => {
+            setPosts((current) =>
+              current.map((item) => (item.id === postId ? { ...item, rating } : item))
+            )
+          }}
+        />
       )}
     </div>
   )

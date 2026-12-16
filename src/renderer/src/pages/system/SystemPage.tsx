@@ -45,6 +45,7 @@ export default function SystemPage() {
   const [jingxuanVideo, setJingxuanVideo] = useState(false)
   const [useVideoFrameCover, setUseVideoFrameCover] = useState(false)
   const [videoCoverFrameSeconds, setVideoCoverFrameSeconds] = useState('1')
+  const [syncOnlyAfterLatest, setSyncOnlyAfterLatest] = useState(false)
   const originalDownloadPath = useRef('')
 
   // 迁移
@@ -127,6 +128,7 @@ export default function SystemPage() {
       setJingxuanVideo(settings.jingxuan_video_download === 'true')
       setUseVideoFrameCover(settings.use_video_frame_cover === 'true')
       setVideoCoverFrameSeconds(settings.video_cover_frame_seconds ?? '1')
+      setSyncOnlyAfterLatest(settings.sync_only_after_latest === 'true')
       setCollectEnabled(settings.collect_sync_enabled === 'true')
       setCollectBaseUrl(settings.collect_sync_base_url || 'https://dymserver.everless.app')
       setCollectToken(settings.collect_sync_token || '')
@@ -320,6 +322,10 @@ export default function SystemPage() {
     setVideoCoverFrameSeconds(normalizedFrameSeconds)
     await window.api.settings.set('use_video_frame_cover', useVideoFrameCover ? 'true' : 'false')
     await window.api.settings.set('video_cover_frame_seconds', normalizedFrameSeconds)
+    await window.api.settings.set(
+      'sync_only_after_latest',
+      syncOnlyAfterLatest ? 'true' : 'false'
+    )
     originalDownloadPath.current = downloadPath
     toast.success('下载设置已保存')
   }
@@ -862,6 +868,30 @@ export default function SystemPage() {
                             </div>
                           </div>
                         )}
+                      </div>
+                      {/* Only sync posts published after latest downloaded post */}
+                      <div className="flex flex-col gap-3 py-4 md:flex-row md:items-center md:justify-between">
+                        <div>
+                          <p className="text-sm text-[#1D1D1F]">
+                            作者同步仅拉取新发布作品（跳过早期老作品）
+                          </p>
+                          <p className="text-xs text-[#A1A1A6] mt-1">
+                            开启后，同步已有下载记录的创作者时，自动以本地最新已下载作品（如你收藏的那条）的发布时间为起点，只拉取其之后发布的新作品并提前停止翻页；可在创作者编辑页按单个作者覆盖
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setSyncOnlyAfterLatest(!syncOnlyAfterLatest)}
+                          className={`relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full transition-colors ${
+                            syncOnlyAfterLatest ? 'bg-[#0A84FF]' : 'bg-[#D1D1D6]'
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
+                              syncOnlyAfterLatest ? 'translate-x-[22px]' : 'translate-x-0.5'
+                            }`}
+                          />
+                        </button>
                       </div>
                     </div>
 

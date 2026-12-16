@@ -19,9 +19,27 @@ export interface CreatorFormState {
   show_in_home: boolean
   auto_sync: boolean
   sync_cron: string
+  sync_after_time: number
   live_record: boolean
   live_check_cron: string
   bilibili: BilibiliCreatorSettings
+}
+
+export function unixToDateInput(ts: number): string {
+  if (!ts || ts <= 0) return ''
+  const d = new Date(ts * 1000)
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
+export function dateInputToUnix(val: string): number {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(val.trim())
+  if (!m) return 0
+  return Math.floor(
+    new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 0, 0, 0).getTime() / 1000
+  )
 }
 
 const SYNC_CRON_PRESETS: { label: string; value: string }[] = [
@@ -39,7 +57,8 @@ export function CreatorSettingsFields({
   cronValid = true,
   liveCronValid = true,
   onCronEdit,
-  onLiveCronEdit
+  onLiveCronEdit,
+  onPickLatestPostDate
 }: {
   platform: CreatorPlatform | null
   form: CreatorFormState
@@ -49,7 +68,10 @@ export function CreatorSettingsFields({
   liveCronValid?: boolean
   onCronEdit?: () => void
   onLiveCronEdit?: () => void
+  onPickLatestPostDate?: () => void
 }): React.JSX.Element {
+  const syncScopeMode: 'global' | 'all' | 'after' =
+    form.sync_after_time === -1 ? 'all' : form.sync_after_time > 0 ? 'after' : 'global'
   return (
     <div className="space-y-4">
       {platform ? (
@@ -90,6 +112,69 @@ export function CreatorSettingsFields({
           placeholder="0 表示使用全局设置"
         />
         <p className="text-xs text-muted-foreground">设为 0 则使用系统全局设置</p>
+      </div>
+      <div className="space-y-2">
+        <Label>同步作品时间范围</Label>
+        <div className="flex flex-wrap gap-1.5">
+          {(
+            [
+              { key: 'global', label: '跟随全局' },
+              { key: 'after', label: '仅同步指定日期后' },
+              { key: 'all', label: '同步全部历史' }
+            ] as const
+          ).map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              onClick={() => {
+                if (item.key === 'global') onChange({ sync_after_time: 0 })
+                else if (item.key === 'all') onChange({ sync_after_time: -1 })
+                else {
+                  const todayTs = dateInputToUnix(unixToDateInput(Math.floor(Date.now() / 1000)))
+                  onChange({
+                    sync_after_time: form.sync_after_time > 0 ? form.sync_after_time : todayTs
+                  })
+                }
+              }}
+              className={`h-7 px-2.5 rounded-md border text-xs ${
+                syncScopeMode === item.key
+                  ? 'border-[#0A84FF] bg-[#E8F0FE] text-[#0A84FF] font-medium'
+                  : 'border-[#E5E5E7] text-[#6E6E73] hover:bg-[#F5F5F7]'
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+        {syncScopeMode === 'after' ? (
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <Input
+              type="date"
+              value={unixToDateInput(form.sync_after_time)}
+              onChange={(event) => {
+                const ts = dateInputToUnix(event.target.value)
+                if (ts > 0) onChange({ sync_after_time: ts })
+              }}
+              className="w-44"
+            />
+            {onPickLatestPostDate ? (
+              <button
+                type="button"
+                onClick={onPickLatestPostDate}
+                className="h-9 px-2.5 rounded-md border border-[#E5E5E7] bg-white text-xs text-[#1D1D1F] hover:bg-[#F5F5F7]"
+              >
+                取最新已下载日期
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+        <p className="text-xs text-muted-foreground">
+          {syncScopeMode === 'global'
+            ? '跟随「设置 → 下载 → 作者同步仅拉取新发布作品」开关'
+            : syncScopeMode === 'all'
+              ? '强制拉取该作者的全部历史作品（忽略全局限制）'
+              : '仅下载该日期及之后发布的作品，更早的老作品直接跳过'}
+        </p>
       </div>
       <div className="flex items-center justify-between">
         <Label>在首页显示</Label>

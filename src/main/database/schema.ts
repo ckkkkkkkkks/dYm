@@ -89,6 +89,8 @@ export function initDatabase(): void {
   ensureColumn(database, 'users', 'platform', "TEXT DEFAULT 'douyin'")
   ensureColumn(database, 'users', 'platform_settings', "TEXT DEFAULT '{}'")
   ensureColumn(database, 'users', 'rating', "TEXT DEFAULT ''")
+  // 创作者同步起始发布时间（Unix 秒）：0=跟随全局，-1=强制同步全部历史，>0=仅同步此时间及之后
+  ensureColumn(database, 'users', 'sync_after_time', 'INTEGER DEFAULT 0')
   database.exec(`CREATE INDEX IF NOT EXISTS idx_users_rating ON users(rating)`)
 
   // 任务-用户关联表
@@ -265,7 +267,9 @@ export function initDatabase(): void {
     { key: 'live_max_duration', value: '0' },
     // 视频帧作为封面（不下载抖音原封面）
     { key: 'use_video_frame_cover', value: 'false' },
-    { key: 'video_cover_frame_seconds', value: '1' }
+    { key: 'video_cover_frame_seconds', value: '1' },
+    // 创作者同步仅拉取本地最新已下载作品之后的新发布作品
+    { key: 'sync_only_after_latest', value: 'false' }
   ]
 
   const insertStmt = database.prepare(`

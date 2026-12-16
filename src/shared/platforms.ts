@@ -142,6 +142,7 @@ export interface AddCreatorOptions {
   live_record?: boolean
   live_check_cron?: string
   platform_settings?: BilibiliCreatorSettings
+  sync_after_time?: number
 }
 
 /** 丢掉未知字段，把数字和 Cron 收到可入库的范围。无效 Cron 留空，由调用方决定要不要报错。 */
@@ -158,6 +159,12 @@ export function sanitizeAddCreatorOptions(input: unknown): AddCreatorOptions | u
   if (typeof raw.autoSync === 'boolean') options.auto_sync = raw.autoSync
   const cron = typeof raw.sync_cron === 'string' ? raw.sync_cron : raw.syncCron
   if (typeof cron === 'string') options.sync_cron = cron.trim().slice(0, 100)
+  if (raw.sync_after_time !== undefined || raw.syncAfterTime !== undefined) {
+    const n = Number(raw.sync_after_time ?? raw.syncAfterTime)
+    if (n === -1) options.sync_after_time = -1
+    else if (Number.isFinite(n) && n > 0) options.sync_after_time = Math.floor(n)
+    else options.sync_after_time = 0
+  }
   if (typeof raw.live_record === 'boolean') options.live_record = raw.live_record
   if (typeof raw.liveRecord === 'boolean') options.live_record = raw.liveRecord
   const liveCron = typeof raw.live_check_cron === 'string' ? raw.live_check_cron : raw.liveCheckCron

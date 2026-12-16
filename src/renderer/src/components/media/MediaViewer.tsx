@@ -26,8 +26,10 @@ import {
   X
 } from 'lucide-react'
 import { toast } from 'sonner'
+import { RatingPicker } from '@/components/common/RatingBadge'
 import { getAvatarUrl, getMergedTags, toMediaSrc } from '@/lib/utils'
 import { formatBytes, formatCompactNumber, formatMillisTime, formatPostDate } from '@/lib/format'
+import { normalizeRating, type ManualRating } from '@shared/rating'
 
 interface MediaViewerProps {
   post: DbPost | null
@@ -41,6 +43,7 @@ interface MediaViewerProps {
   onViewCreator?: (secUid: string) => void
   onPostDeleted?: (postId: number) => void
   onPostUpdated?: (post: DbPost) => void
+  onPostRated?: (postId: number, rating: ManualRating) => void
 }
 
 const IMAGE_AUTO_INTERVAL = 3000
@@ -70,7 +73,8 @@ export function MediaViewer({
   onAnnotate,
   onViewCreator,
   onPostDeleted,
-  onPostUpdated
+  onPostUpdated,
+  onPostRated
 }: MediaViewerProps): React.JSX.Element | null {
   const [media, setMedia] = useState<MediaFiles | null>(null)
   const [loading, setLoading] = useState(false)
@@ -93,6 +97,8 @@ export function MediaViewer({
   const [deletingImage, setDeletingImage] = useState(false)
   const [confirmDeletePost, setConfirmDeletePost] = useState(false)
   const [deletingPost, setDeletingPost] = useState(false)
+  const [localRating, setLocalRating] = useState<ManualRating>(() => normalizeRating(post?.rating))
+  const [ratingBusy, setRatingBusy] = useState(false)
 
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const autoTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
@@ -145,6 +151,7 @@ export function MediaViewer({
       setBoosted(false)
       setConfirmDeleteImage(false)
       setConfirmDeletePost(false)
+      setLocalRating(normalizeRating(post.rating))
       setCreator(null)
       window.api.user
         .getAll()
@@ -402,6 +409,25 @@ export function MediaViewer({
       toast.error(`删除图片失败：${(error as Error).message}`)
     } finally {
       setDeletingImage(false)
+    }
+  }
+
+  useEffect(() => {
+    setLocalRating(normalizeRating(post?.rating))
+  }, [post?.id, post?.rating])
+
+  const handleRatePost = async (rating: ManualRating): Promise<void> => {
+    if (!post || ratingBusy) return
+    setRatingBusy(true)
+    try {
+      await window.api.post.setRating(post.id, rating)
+      setLocalRating(rating)
+      onPostRated?.(post.id, rating)
+      toast.success(rating ? `已设为 ${rating} 级` : '已清除评级')
+    } catch (error) {
+      toast.error(`更新评级失败：${(error as Error).message}`)
+    } finally {
+      setRatingBusy(false)
     }
   }
 
@@ -982,6 +1008,25 @@ export function MediaViewer({
                 </button>
               )}
             </div>
+
+            {/* 手动评级 */}
+            {post && (
+              <div className="flex flex-col gap-1.5 rounded-[10px] border border-[var(--border)] bg-[var(--surface-muted)]/50 px-3 py-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-[var(--text-secondary)]">手动评级</span>
+                  {!localRating && normalizeRating(post.author_rating || creator?.rating) && (
+                    <span className="text-[11px] text-[var(--text-tertiary)]">
+                      继承创作者 {normalizeRating(post.author_rating || creator?.rating)} 级
+                    </span>
+                  )}
+                </div>
+                <RatingPicker
+                  value={localRating}
+                  onChange={(rating) => void handleRatePost(rating)}
+                  disabled={ratingBusy}
+                />
+              </div>
+            )}
 
             {/* 作者卡 */}
             <div className="flex items-center gap-2.5 rounded-[10px] border border-[var(--border)] px-3 py-2.5">

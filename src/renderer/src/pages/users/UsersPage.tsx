@@ -42,7 +42,7 @@ import { CreatorDetailPanel } from '@/pages/creators/CreatorDetailPanel'
 import { getAvatarUrl } from '@/lib/utils'
 import { SYNC_CRON_PRESETS } from '@/lib/sync-presets'
 import { Badge } from '@/components/ui/badge'
-import { formatCompactNumber } from '@/lib/format'
+import { formatCompactNumber, formatPostDate } from '@/lib/format'
 import {
   RATING_BADGE_CLASSES,
   RATING_TIERS,
@@ -61,7 +61,12 @@ import {
   parseBilibiliCreatorSettings,
   type CreatorPlatform
 } from '@shared/platforms'
-import { CreatorSettingsFields, type CreatorFormState } from './CreatorSettingsFields'
+import {
+  CreatorSettingsFields,
+  dateInputToUnix,
+  unixToDateInput,
+  type CreatorFormState
+} from './CreatorSettingsFields'
 
 // 同步计划常用预设见 @/lib/sync-presets（独立文件避免 fast-refresh 限制）
 
@@ -113,6 +118,7 @@ function blankCreatorForm(): CreatorFormState {
     show_in_home: true,
     auto_sync: false,
     sync_cron: '',
+    sync_after_time: 0,
     live_record: false,
     live_check_cron: '',
     bilibili: defaultBilibiliCreatorSettings()
@@ -154,6 +160,7 @@ export default function UsersPage() {
     show_in_home: true,
     auto_sync: false,
     sync_cron: '',
+    sync_after_time: 0,
     live_record: false,
     live_check_cron: '',
     bilibili: defaultBilibiliCreatorSettings()
@@ -169,14 +176,16 @@ export default function UsersPage() {
     max_download_count: 0,
     show_in_home: true,
     auto_sync: false,
-    sync_cron: ''
+    sync_cron: '',
+    sync_after_time: 0
   })
   const [batchEnabled, setBatchEnabled] = useState({
     rating: false,
     max_download_count: false,
     show_in_home: false,
     auto_sync: false,
-    sync_cron: false
+    sync_cron: false,
+    sync_after_time: false
   })
   const [batchLoading, setBatchLoading] = useState(false)
   const [batchCronValid, setBatchCronValid] = useState(true)
@@ -455,6 +464,7 @@ export default function UsersPage() {
         show_in_home: addForm.show_in_home,
         auto_sync: addForm.auto_sync,
         sync_cron: addForm.sync_cron,
+        sync_after_time: addForm.sync_after_time,
         live_record: platform === 'douyin' ? addForm.live_record : false,
         live_check_cron: platform === 'douyin' ? addForm.live_check_cron : '',
         platform_settings: platform === 'bilibili' ? addForm.bilibili : undefined
@@ -575,6 +585,7 @@ export default function UsersPage() {
       show_in_home: !!user.show_in_home,
       auto_sync: !!user.auto_sync,
       sync_cron: user.sync_cron || '',
+      sync_after_time: user.sync_after_time || 0,
       live_record: !!user.live_record,
       live_check_cron: user.live_check_cron || '',
       bilibili: parseBilibiliCreatorSettings(user.platform_settings)
@@ -610,6 +621,7 @@ export default function UsersPage() {
         show_in_home: editForm.show_in_home,
         auto_sync: editForm.auto_sync,
         sync_cron: editForm.sync_cron,
+        sync_after_time: editForm.sync_after_time,
         live_record: editForm.live_record,
         live_check_cron: editForm.live_check_cron,
         platform_settings:
@@ -663,14 +675,16 @@ export default function UsersPage() {
       max_download_count: 0,
       show_in_home: true,
       auto_sync: false,
-      sync_cron: ''
+      sync_cron: '',
+      sync_after_time: 0
     })
     setBatchEnabled({
       rating: false,
       max_download_count: false,
       show_in_home: false,
       auto_sync: false,
-      sync_cron: false
+      sync_cron: false,
+      sync_after_time: false
     })
     setBatchCronValid(true)
     setBatchEditOpen(true)
@@ -700,6 +714,7 @@ export default function UsersPage() {
       if (batchEnabled.show_in_home) input.show_in_home = batchForm.show_in_home
       if (batchEnabled.auto_sync) input.auto_sync = batchForm.auto_sync
       if (applySyncCron) input.sync_cron = batchForm.sync_cron
+      if (batchEnabled.sync_after_time) input.sync_after_time = batchForm.sync_after_time
       await window.api.user.batchUpdateSettings(Array.from(selectedIds), input)
       toast.success(`已更新 ${selectedIds.size} 个用户`)
       setBatchEditOpen(false)
@@ -1333,6 +1348,30 @@ export default function UsersPage() {
               liveCronValid={liveCronValid}
               onCronEdit={() => setCronValid(true)}
               onLiveCronEdit={() => setLiveCronValid(true)}
+              onPickLatestPostDate={async () => {
+                if (!editingUser) return
+                try {
+                  const res = await window.api.files.getUserPosts(editingUser.id, 1, 1, {
+                    field: 'create_time',
+                    order: 'desc'
+                  })
+                  const latest = res.posts[0]
+                  if (!latest || !latest.create_time) {
+                    toast.error('该创作者暂无已下载作品')
+                    return
+                  }
+                  const dateStr = formatPostDate(latest.create_time)
+                  const ts = dateInputToUnix(dateStr)
+                  if (ts <= 0) {
+                    toast.error(`无法解析最新作品发布时间：${latest.create_time}`)
+                    return
+                  }
+                  setEditForm((current) => ({ ...current, sync_after_time: ts }))
+                  toast.success(`已设为最新已下载作品发布日期：${dateStr}`)
+                } catch {
+                  toast.error('读取最新已下载作品失败')
+                }
+              }}
               onChange={(patch) => setEditForm((current) => ({ ...current, ...patch }))}
             />
           </div>
@@ -1398,6 +1437,75 @@ export default function UsersPage() {
                 }
                 placeholder="0 表示使用全局设置"
               />
+            </div>
+            <div className="space-y-2">
+              <div className="flex items-center gap-2">
+                <Checkbox
+                  checked={batchEnabled.sync_after_time}
+                  onCheckedChange={(checked) =>
+                    setBatchEnabled((e) => ({ ...e, sync_after_time: !!checked }))
+                  }
+                />
+                <Label className={!batchEnabled.sync_after_time ? 'text-[#A1A1A6]' : ''}>
+                  同步作品时间范围
+                </Label>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    { key: 'global', label: '跟随全局' },
+                    { key: 'after', label: '指定日期后' },
+                    { key: 'all', label: '同步全部历史' }
+                  ] as const
+                ).map((item) => {
+                  const mode =
+                    batchForm.sync_after_time === -1
+                      ? 'all'
+                      : batchForm.sync_after_time > 0
+                        ? 'after'
+                        : 'global'
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      disabled={!batchEnabled.sync_after_time}
+                      onClick={() => {
+                        if (item.key === 'global')
+                          setBatchForm((f) => ({ ...f, sync_after_time: 0 }))
+                        else if (item.key === 'all')
+                          setBatchForm((f) => ({ ...f, sync_after_time: -1 }))
+                        else {
+                          const todayTs = dateInputToUnix(
+                            unixToDateInput(Math.floor(Date.now() / 1000))
+                          )
+                          setBatchForm((f) => ({
+                            ...f,
+                            sync_after_time: f.sync_after_time > 0 ? f.sync_after_time : todayTs
+                          }))
+                        }
+                      }}
+                      className={`h-7 px-2.5 rounded-md border text-xs disabled:opacity-40 ${
+                        mode === item.key
+                          ? 'border-[#0A84FF] bg-[#E8F0FE] text-[#0A84FF] font-medium'
+                          : 'border-[#E5E5E7] text-[#6E6E73]'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  )
+                })}
+              </div>
+              {batchForm.sync_after_time > 0 && (
+                <Input
+                  type="date"
+                  disabled={!batchEnabled.sync_after_time}
+                  value={unixToDateInput(batchForm.sync_after_time)}
+                  onChange={(e) => {
+                    const ts = dateInputToUnix(e.target.value)
+                    if (ts > 0) setBatchForm((f) => ({ ...f, sync_after_time: ts }))
+                  }}
+                />
+              )}
             </div>
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">

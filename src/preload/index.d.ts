@@ -115,6 +115,7 @@ declare global {
     platform: string
     platform_settings: string
     rating: string
+    sync_after_time: number
     created_at: number
     updated_at: number
   }
@@ -129,6 +130,7 @@ declare global {
     live_check_cron?: string
     platform_settings?: import('../shared/platforms').BilibiliCreatorSettings
     rating?: string
+    sync_after_time?: number
   }
 
   interface AddCreatorOptions {
@@ -136,6 +138,7 @@ declare global {
     show_in_home?: boolean
     auto_sync?: boolean
     sync_cron?: string
+    sync_after_time?: number
     live_record?: boolean
     live_check_cron?: string
     platform_settings?: import('../shared/platforms').BilibiliCreatorSettings

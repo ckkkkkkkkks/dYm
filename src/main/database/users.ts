@@ -43,6 +43,8 @@ export interface DbUser {
   platform_settings: string
   /** 手动评级：'' | 'S' | 'A' | 'B' | 'C' | 'D' */
   rating: string
+  /** 同步起始发布时间（Unix 秒）：0=跟随全局，-1=同步全部，>0=指定起始时间戳 */
+  sync_after_time: number
   created_at: number
   updated_at: number
 }
@@ -188,6 +190,7 @@ export interface UpdateUserSettingsInput {
   live_check_cron?: string
   platform_settings?: BilibiliCreatorSettings
   rating?: string
+  sync_after_time?: number
 }
 
 export function updateUserSettings(id: number, input: UpdateUserSettingsInput): DbUser | undefined {
@@ -222,6 +225,16 @@ export function updateUserSettings(id: number, input: UpdateUserSettingsInput): 
     fields.push('rating = ?')
     values.push(normalizeRating(input.rating))
   }
+  if (input.sync_after_time !== undefined) {
+    const normalized =
+      input.sync_after_time === -1
+        ? -1
+        : Number.isFinite(input.sync_after_time) && input.sync_after_time > 0
+          ? Math.floor(input.sync_after_time)
+          : 0
+    fields.push('sync_after_time = ?')
+    values.push(normalized)
+  }
   if (platform === 'douyin' && input.live_record !== undefined) {
     fields.push('live_record = ?')
     values.push(input.live_record ? 1 : 0)
@@ -233,10 +246,6 @@ export function updateUserSettings(id: number, input: UpdateUserSettingsInput): 
   if (platform === 'bilibili' && input.platform_settings !== undefined) {
     fields.push('platform_settings = ?')
     values.push(JSON.stringify(normalizeBilibiliCreatorSettings(input.platform_settings)))
-  }
-  if (input.rating !== undefined) {
-    fields.push('rating = ?')
-    values.push(normalizeRating(input.rating))
   }
 
   if (fields.length === 0) return getUserById(id)
@@ -318,6 +327,16 @@ export function batchUpdateUserSettings(
   if (input.rating !== undefined) {
     fields.push('rating = ?')
     values.push(normalizeRating(input.rating))
+  }
+  if (input.sync_after_time !== undefined) {
+    const normalized =
+      input.sync_after_time === -1
+        ? -1
+        : Number.isFinite(input.sync_after_time) && input.sync_after_time > 0
+          ? Math.floor(input.sync_after_time)
+          : 0
+    fields.push('sync_after_time = ?')
+    values.push(normalized)
   }
   const liveFields: string[] = []
   const liveValues: unknown[] = []

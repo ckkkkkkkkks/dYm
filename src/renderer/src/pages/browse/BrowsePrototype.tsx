@@ -73,9 +73,28 @@ export default function BrowsePrototype(): React.JSX.Element {
   const [covers, setCovers] = useState<Record<string, string>>({})
   const [selected, setSelected] = useState<DbPost | null>(null)
   const [viewerOpen, setViewerOpen] = useState(false)
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set())
+  const [lastClickedId, setLastClickedId] = useState<number | null>(null)
+  const [batchRatingBusy, setBatchRatingBusy] = useState(false)
+  const [marqueeRect, setMarqueeRect] = useState<{
+    left: number
+    top: number
+    width: number
+    height: number
+  } | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<DbPost | null>(null)
   const [deletingPost, setDeletingPost] = useState(false)
   const [postRefreshMap, setPostRefreshMap] = useState<Record<number, number>>({})
+  const mainScrollRef = useRef<HTMLElement>(null)
+  const justDraggedRef = useRef(false)
+  const dragStateRef = useRef<{
+    startClientX: number
+    startClientY: number
+    startScrollTop: number
+    additive: boolean
+    baseSelection: Set<number>
+    active: boolean
+  } | null>(null)
   const [downloadOpen, setDownloadOpen] = useState(false)
   const [search, setSearch] = useState('')
   const [debouncedSearch, setDebouncedSearch] = useState('')
@@ -207,6 +226,11 @@ export default function BrowsePrototype(): React.JSX.Element {
   }, [hasMore, loading, loadingMore, page, loadPosts])
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape' && !viewerOpen && selectedIds.size > 0) {
+        event.preventDefault()
+        setSelectedIds(new Set())
+        return
+      }
       if (event.code === 'Space' && !viewerOpen && selected) {
         event.preventDefault()
         setViewerOpen(true)
@@ -232,7 +256,95 @@ export default function BrowsePrototype(): React.JSX.Element {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [posts, selected, viewerOpen, navigate])
+  }, [posts, selected, selectedIds.size, viewerOpen, navigate])
+
+  useEffect(() => {
+    setSelectedIds(new Set())
+    setLastClickedId(null)
+  }, [filters, sort])
+
+  useEffect(() => {
+    const updateMarquee = (clientX: number, clientY: number): void => {
+      const state = dragStateRef.current
+      const main = mainScrollRef.current
+      if (!state || !main) return
+      const adjustedStartY = state.startClientY - (main.scrollTop - state.startScrollTop)
+      const dx = clientX - state.startClientX
+      const dy = clientY - adjustedStartY
+      if (!state.active) {
+        if (Math.hypot(dx, dy) < 8) return
+        state.active = true
+        justDraggedRef.current = true
+      }
+
+      const bounds = main.getBoundingClientRect()
+      // 拖到视口上下边缘时自动滚动
+      const edge = 40
+      if (clientY < bounds.top + edge) {
+        main.scrollTop = Math.max(0, main.scrollTop - 16)
+      } else if (clientY > bounds.bottom - edge) {
+        main.scrollTop = Math.min(main.scrollHeight, main.scrollTop + 16)
+      }
+
+      const rawLeft = Math.min(state.startClientX, clientX)
+      const rawRight = Math.max(state.startClientX, clientX)
+      const rawTop = Math.min(adjustedStartY, clientY)
+      const rawBottom = Math.max(adjustedStartY, clientY)
+
+      const boxLeft = Math.max(bounds.left, rawLeft)
+      const boxRight = Math.min(bounds.right, rawRight)
+      const boxTop = Math.max(bounds.top, rawTop)
+      const boxBottom = Math.min(bounds.bottom, rawBottom)
+
+      setMarqueeRect({
+        left: boxLeft,
+        top: boxTop,
+        width: Math.max(0, boxRight - boxLeft),
+        height: Math.max(0, boxBottom - boxTop)
+      })
+
+      const next = state.additive ? new Set(state.baseSelection) : new Set<number>()
+      const cards = main.querySelectorAll<HTMLElement>('[data-post-id]')
+      cards.forEach((card) => {
+        const rect = card.getBoundingClientRect()
+        const intersects =
+          rect.right >= rawLeft &&
+          rect.left <= rawRight &&
+          rect.bottom >= rawTop &&
+          rect.top <= rawBottom
+        if (intersects) {
+          const id = Number(card.dataset.postId)
+          if (Number.isFinite(id)) next.add(id)
+        }
+      })
+      setSelectedIds(next)
+    }
+
+    const onMouseMove = (event: MouseEvent): void => {
+      if (!dragStateRef.current) return
+      updateMarquee(event.clientX, event.clientY)
+    }
+
+    const onMouseUp = (): void => {
+      const state = dragStateRef.current
+      if (!state) return
+      const wasActive = state.active
+      dragStateRef.current = null
+      setMarqueeRect(null)
+      if (wasActive) {
+        window.setTimeout(() => {
+          justDraggedRef.current = false
+        }, 0)
+      }
+    }
+
+    window.addEventListener('mousemove', onMouseMove)
+    window.addEventListener('mouseup', onMouseUp)
+    return () => {
+      window.removeEventListener('mousemove', onMouseMove)
+      window.removeEventListener('mouseup', onMouseUp)
+    }
+  }, [])
 
   useEffect(() => {
     setAuthor(urlAuthor)
@@ -279,12 +391,92 @@ export default function BrowsePrototype(): React.JSX.Element {
     },
     []
   )
+  const handleBatchRate = useCallback(
+    async (rating: ManualRating): Promise<void> => {
+      const ids = Array.from(selectedIds)
+      if (ids.length === 0 || batchRatingBusy) return
+      setBatchRatingBusy(true)
+      try {
+        await window.api.post.batchSetRating(ids, rating)
+        const idSet = new Set(ids)
+        setPosts((current) =>
+          current.map((post) => (idSet.has(post.id) ? { ...post, rating } : post))
+        )
+        setSelected((current) =>
+          current && idSet.has(current.id) ? { ...current, rating } : current
+        )
+        toast.success(
+          rating ? `已将 ${ids.length} 个作品设为 ${rating} 级` : `已清除 ${ids.length} 个作品的评级`
+        )
+      } catch (error) {
+        toast.error(`批量评级失败：${(error as Error).message}`)
+      } finally {
+        setBatchRatingBusy(false)
+      }
+    },
+    [selectedIds, batchRatingBusy]
+  )
+  const handleGridMouseDown = (event: React.MouseEvent<HTMLElement>): void => {
+    if (event.button !== 0 || posts.length === 0) return
+    const main = mainScrollRef.current
+    if (!main) return
+    // 点在滚动条上不触发框选
+    if (event.clientX >= main.getBoundingClientRect().right - 14) return
+    const target = event.target as HTMLElement | null
+    if (target?.closest('[data-no-marquee]')) return
+    dragStateRef.current = {
+      startClientX: event.clientX,
+      startClientY: event.clientY,
+      startScrollTop: main.scrollTop,
+      additive: event.ctrlKey || event.metaKey || event.shiftKey,
+      baseSelection: new Set(selectedIds),
+      active: false
+    }
+  }
+  const handleCardClick = useCallback(
+    (post: DbPost, event: React.MouseEvent): void => {
+      if (justDraggedRef.current) return
+      if (event.shiftKey && lastClickedId !== null) {
+        const startIdx = posts.findIndex((p) => p.id === lastClickedId)
+        const endIdx = posts.findIndex((p) => p.id === post.id)
+        if (startIdx >= 0 && endIdx >= 0) {
+          const [from, to] = startIdx < endIdx ? [startIdx, endIdx] : [endIdx, startIdx]
+          setSelectedIds((prev) => {
+            const next = new Set(prev)
+            for (let i = from; i <= to; i++) next.add(posts[i].id)
+            return next
+          })
+          setLastClickedId(post.id)
+          return
+        }
+      }
+      if (event.ctrlKey || event.metaKey || selectedIds.size > 0) {
+        setSelectedIds((prev) => {
+          const next = new Set(prev)
+          if (next.has(post.id)) next.delete(post.id)
+          else next.add(post.id)
+          return next
+        })
+        setLastClickedId(post.id)
+        return
+      }
+      setSelected(post)
+      setViewerOpen(true)
+    },
+    [lastClickedId, posts, selectedIds.size]
+  )
   const removePostFromState = useCallback(
     (postId: number): void => {
       const index = posts.findIndex((p) => p.id === postId)
       const next = posts.filter((p) => p.id !== postId)
       setPosts(next)
       setTotal((current) => Math.max(0, current - 1))
+      setSelectedIds((prev) => {
+        if (!prev.has(postId)) return prev
+        const updated = new Set(prev)
+        updated.delete(postId)
+        return updated
+      })
       if (selected?.id === postId) {
         if (viewerOpen) {
           const nextSelected = next[index] ?? next[index - 1] ?? null
@@ -721,7 +913,13 @@ export default function BrowsePrototype(): React.JSX.Element {
       </div>
 
       {/* 卡片网格 */}
-      <main className="min-h-0 flex-1 overflow-y-auto px-6 pt-1">
+      <main
+        ref={mainScrollRef}
+        onMouseDown={handleGridMouseDown}
+        className={`relative min-h-0 flex-1 overflow-y-auto px-6 pt-1 ${
+          marqueeRect ? 'select-none' : ''
+        }`}
+      >
         {loading && posts.length === 0 ? (
           <div className="grid h-full place-items-center text-sm text-[var(--text-tertiary)]">
             加载中…
@@ -750,6 +948,9 @@ export default function BrowsePrototype(): React.JSX.Element {
                 post={post}
                 cover={covers[post.aweme_id]}
                 refreshKey={postRefreshMap[post.id] ?? 0}
+                isMultiSelected={selectedIds.has(post.id)}
+                multiSelectMode={selectedIds.size > 0}
+                onCardClick={handleCardClick}
                 onOpen={openPost}
                 onSelect={setSelected}
                 onAnnotate={() => navigate(`/tags/video/${post.id}`)}
@@ -764,6 +965,66 @@ export default function BrowsePrototype(): React.JSX.Element {
           {loadingMore ? '加载中…' : !hasMore && posts.length > 0 ? '已加载全部作品' : ''}
         </div>
       </main>
+
+      {marqueeRect && (
+        <div
+          className="pointer-events-none fixed z-40 rounded border border-[#0A84FF] bg-[#0A84FF]/15"
+          style={{
+            left: marqueeRect.left,
+            top: marqueeRect.top,
+            width: marqueeRect.width,
+            height: marqueeRect.height
+          }}
+        />
+      )}
+
+      {/* 多选批量评级条 */}
+      {selectedIds.size > 0 && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-[#0A84FF]/25 bg-[#F0F7FF] px-6 py-2.5">
+          <div className="flex items-center gap-2.5 text-xs">
+            <span className="font-semibold text-[#0A84FF]">已选 {selectedIds.size} 个作品</span>
+            <button
+              type="button"
+              onClick={() => setSelectedIds(new Set(posts.map((p) => p.id)))}
+              className="rounded-md border border-[#0A84FF]/30 bg-white px-2 py-1 text-[11px] font-medium text-[#1D1D1F] hover:bg-[#E8F0FE]"
+            >
+              全选已加载 ({posts.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedIds(new Set())}
+              className="rounded-md border border-[var(--border)] bg-white px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--surface-muted)]"
+            >
+              取消选择 (Esc)
+            </button>
+            <span className="hidden text-[11px] text-[var(--text-tertiary)] lg:inline">
+              按住 Ctrl/Shift 拖拽可追加框选
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-xs font-medium text-[var(--text-secondary)]">批量评级：</span>
+            {RATING_TIERS.map((tier) => (
+              <button
+                key={tier}
+                type="button"
+                disabled={batchRatingBusy}
+                onClick={() => void handleBatchRate(tier)}
+                className={`h-7 min-w-8 rounded-md px-2.5 text-xs font-bold transition hover:opacity-90 disabled:opacity-50 ${RATING_BADGE_CLASSES[tier]}`}
+              >
+                {tier}
+              </button>
+            ))}
+            <button
+              type="button"
+              disabled={batchRatingBusy}
+              onClick={() => void handleBatchRate('')}
+              className="h-7 rounded-md border border-[var(--border)] bg-white px-2.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-muted)] disabled:opacity-50"
+            >
+              清除评级
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Footer：加载进度 + 快捷键 */}
       <footer className="flex shrink-0 items-center gap-2.5 border-t border-[var(--border)] bg-[var(--surface)] px-6 py-2.5">
@@ -784,6 +1045,8 @@ export default function BrowsePrototype(): React.JSX.Element {
         <span className="text-xs text-[var(--text-tertiary)]">向下滚动自动加载更多</span>
         <div className="flex-1" />
         <span className="flex items-center gap-1.5 text-[11px] text-[var(--text-tertiary)]">
+          <span>拖拽框选批量评级</span>
+          <span className="mx-0.5">·</span>
           <kbd className="flex h-[18px] items-center rounded border border-[var(--border)] px-[5px] text-[10px] text-[var(--text-secondary)]">
             Space
           </kbd>
@@ -804,6 +1067,14 @@ export default function BrowsePrototype(): React.JSX.Element {
         onViewCreator={(secUid) => navigate(`/creators?user=${encodeURIComponent(secUid)}`)}
         onPostDeleted={removePostFromState}
         onPostUpdated={(post) => void handlePostUpdated(post)}
+        onPostRated={(postId, rating) => {
+          setPosts((current) =>
+            current.map((item) => (item.id === postId ? { ...item, rating } : item))
+          )
+          setSelected((current) =>
+            current && current.id === postId ? { ...current, rating } : current
+          )
+        }}
       />
       <Dialog
         open={Boolean(deleteTarget)}
@@ -846,6 +1117,9 @@ function BrowseCard({
   post,
   cover,
   refreshKey,
+  isMultiSelected,
+  multiSelectMode,
+  onCardClick,
   onOpen,
   onSelect,
   onAnnotate,
@@ -856,6 +1130,9 @@ function BrowseCard({
   post: DbPost
   cover?: string
   refreshKey: number
+  isMultiSelected: boolean
+  multiSelectMode: boolean
+  onCardClick: (post: DbPost, event: React.MouseEvent) => void
   onOpen: (post: DbPost) => void
   onSelect: (post: DbPost) => void
   onAnnotate: () => void
@@ -914,13 +1191,22 @@ function BrowseCard({
       <ContextMenuTrigger asChild>
         <button
           ref={cardRef}
-          onClick={() => onOpen(post)}
+          data-post-id={post.id}
+          onClick={(event) => onCardClick(post, event)}
           onContextMenu={() => onSelect(post)}
-          className="group flex min-w-0 flex-col gap-2 rounded-lg p-0.5 text-left outline-none data-[state=open]:ring-2 data-[state=open]:ring-[var(--accent)]"
+          className={`group flex min-w-0 flex-col gap-2 rounded-lg p-0.5 text-left outline-none data-[state=open]:ring-2 data-[state=open]:ring-[var(--accent)] ${
+            isMultiSelected ? 'ring-2 ring-[#0A84FF] bg-[#0A84FF]/8' : ''
+          }`}
         >
           <div className="relative aspect-[9/16] overflow-hidden rounded-lg bg-[#2A2A2E]">
             {cover ? (
-              <img src={cover} alt="" loading="lazy" className="h-full w-full object-cover" />
+              <img
+                src={cover}
+                alt=""
+                loading="lazy"
+                draggable={false}
+                className="h-full w-full object-cover select-none"
+              />
             ) : (
               <div className="grid h-full place-items-center text-[#6E6E73]">
                 {isAlbum ? <Images size={32} /> : <Video size={32} />}
@@ -951,19 +1237,30 @@ function BrowseCard({
               </span>
             ) : null}
 
-            <span className="absolute inset-0 grid place-items-center bg-black/0 text-white opacity-0 transition group-hover:bg-black/25 group-hover:opacity-100">
-              <span className="grid h-11 w-11 place-items-center rounded-full bg-white/90 text-[var(--text-primary)]">
-                <Play size={20} className="ml-0.5" />
+            {!multiSelectMode && (
+              <span className="absolute inset-0 grid place-items-center bg-black/0 text-white opacity-0 transition group-hover:bg-black/25 group-hover:opacity-100">
+                <span className="grid h-11 w-11 place-items-center rounded-full bg-white/90 text-[var(--text-primary)]">
+                  <Play size={20} className="ml-0.5" />
+                </span>
               </span>
-            </span>
-            <span
-              role="button"
-              aria-label="更多操作"
-              onClick={openMenuAt}
-              className="absolute right-1.5 top-1.5 hidden h-6 w-6 place-items-center rounded-[5px] bg-black/35 text-white backdrop-blur-sm hover:bg-black/55 group-hover:grid"
-            >
-              <Ellipsis size={13} />
-            </span>
+            )}
+            {isMultiSelected ? (
+              <span className="absolute right-1.5 top-1.5 grid h-6 w-6 place-items-center rounded-full bg-[#0A84FF] text-white shadow">
+                <Check size={13} strokeWidth={2.5} />
+              </span>
+            ) : multiSelectMode ? (
+              <span className="absolute right-1.5 top-1.5 h-6 w-6 rounded-full border-2 border-white/85 bg-black/25 backdrop-blur-sm" />
+            ) : (
+              <span
+                role="button"
+                aria-label="更多操作"
+                data-no-marquee
+                onClick={openMenuAt}
+                className="absolute right-1.5 top-1.5 hidden h-6 w-6 place-items-center rounded-[5px] bg-black/35 text-white backdrop-blur-sm hover:bg-black/55 group-hover:grid"
+              >
+                <Ellipsis size={13} />
+              </span>
+            )}
           </div>
           <div className="flex min-w-0 flex-col gap-1">
             <p

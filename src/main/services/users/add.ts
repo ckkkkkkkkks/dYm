@@ -187,6 +187,7 @@ export async function addUserByUrl(url: string, rawOptions?: unknown): Promise<A
           show_in_home: options.show_in_home,
           auto_sync: options.auto_sync,
           sync_cron: options.sync_cron,
+          sync_after_time: options.sync_after_time,
           live_record: options.live_record,
           live_check_cron: options.live_check_cron
         }) ?? dbUser

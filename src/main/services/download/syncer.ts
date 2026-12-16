@@ -11,6 +11,11 @@ import {
 import { convertFolderImagesToJpg } from './downloader'
 import { validateDownloadFolder, cleanupFailedDownload, expectsMusic } from './validator'
 import { isVideoFrameCoverEnabled, maybeExtractVideoFrameCover } from './video-cover'
+import {
+  OLDER_STREAK_STOP_THRESHOLD,
+  parseCreateTimeToUnix,
+  resolveUserSyncCutoff
+} from './sync-cutoff'
 import { emitPostDownloaded } from '../scripts/emit'
 import { track } from '../telemetry'
 import { getDownloadPath } from '../media'
@@ -164,8 +169,14 @@ export async function startUserSync(
     const videosToDownload: VideoToDownload[] = []
     // 共享计划：翻到的作品列表整体上传到共享池
     const listed: Parameters<typeof sharePostList>[1] = []
+    const syncCutoffTs = resolveUserSyncCutoff(user)
+    let olderStreak = 0
+    let stoppedByCutoff = false
 
-    console.log(`[Syncer] Starting to fetch videos for ${user.nickname}`)
+    console.log(
+      `[Syncer] Starting to fetch videos for ${user.nickname}` +
+        (syncCutoffTs > 0 ? ` (cutoff=${syncCutoffTs})` : '')
+    )
     // 直连优先，被 Argus 拦（403「Uifid Not Found」）时自动补 uifid 或改走页面上下文
     for await (const postFilter of fetchUserPostPages(user.sec_uid, { maxCounts })) {
       if (syncState?.abort) break
@@ -194,6 +205,20 @@ export async function startUserSync(
         const awemeId = awemeData.awemeId
         if (!awemeId) continue
 
+        if (syncCutoffTs > 0) {
+          const postTs = parseCreateTimeToUnix(awemeData.createTime)
+          if (postTs !== null && postTs < syncCutoffTs) {
+            skippedCount++
+            olderStreak++
+            if (olderStreak >= OLDER_STREAK_STOP_THRESHOLD) {
+              stoppedByCutoff = true
+              break
+            }
+            continue
+          }
+          olderStreak = 0
+        }
+
         const existing = getPostByAwemeId(awemeId)
         if (existing) {
           skippedCount++
@@ -219,13 +244,13 @@ export async function startUserSync(
         }
       }
 
-      if (maxDownloadCount > 0 && videosToDownload.length >= maxDownloadCount) {
+      if (stoppedByCutoff || (maxDownloadCount > 0 && videosToDownload.length >= maxDownloadCount)) {
         break
       }
     }
 
-    // 不限数量时会一直翻到末尾；限数量时可能中途停下，不算翻到底
-    if (!syncState?.abort) sharePostList(user.sec_uid, listed, maxDownloadCount === 0)
+    // 不限数量时会一直翻到末尾；限数量或按时间截断时可能中途停下，不算翻到底
+    if (!syncState?.abort) sharePostList(user.sec_uid, listed, maxDownloadCount === 0 && !stoppedByCutoff)
 
     if (syncState?.abort) {
       finishStatus = 'cancelled'
