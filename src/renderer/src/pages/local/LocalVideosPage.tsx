@@ -42,6 +42,7 @@ import {
 import { RatingBadge, RatingPicker } from '@/components/common/RatingBadge'
 import { formatBytes, formatMillisTime } from '@/lib/format'
 import { toMediaSrc } from '@/lib/utils'
+import { buildFolderTree, findFolderTrail, type FolderTreeNode } from './folder-tree'
 import { ANALYSIS_STAGE_LABELS, type AnalysisStage } from '@shared/analysis'
 import {
   RATING_BADGE_CLASSES,
@@ -88,9 +89,9 @@ export default function LocalVideosPage(): React.JSX.Element {
   const [ratingFilter, setRatingFilter] = useState<RatingFilter>('all')
   const [analysisFilter, setAnalysisFilter] = useState<AnalysisFilter>('all')
   const [selectedFolder, setSelectedFolder] = useState<string>('')
-  const [groupByFolder, setGroupByFolder] = useState(true)
+  const [folderViewMode, setFolderViewMode] = useState<'folders' | 'flat'>('folders')
   const [showFolderSidebar, setShowFolderSidebar] = useState(true)
-  const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(new Set())
+  const [expandedTreePaths, setExpandedTreePaths] = useState<Set<string>>(new Set())
   const [stageMap, setStageMap] = useState<Record<number, string>>({})
   const [metaPending, setMetaPending] = useState(0)
   const [activeVideoId, setActiveVideoId] = useState<number | null>(null)
@@ -164,56 +165,12 @@ export default function LocalVideosPage(): React.JSX.Element {
     return () => unsubscribe()
   }, [loadVideos])
 
-  const folderEntries = useMemo(() => {
-    const map = new Map<
-      string,
-      { folder: string; name: string; count: number; unanalyzedIds: number[]; allIds: number[] }
-    >()
-    for (const v of videos) {
-      const key = v.folder || ''
-      let entry = map.get(key)
-      if (!entry) {
-        entry = {
-          folder: key,
-          name: folderBasename(key) || '未分类目录',
-          count: 0,
-          unanalyzedIds: [],
-          allIds: []
-        }
-        map.set(key, entry)
-      }
-      entry.count++
-      entry.allIds.push(v.id)
-      if (v.analysis_status === 'idle' || v.analysis_status === 'failed') {
-        entry.unanalyzedIds.push(v.id)
-      }
-    }
-    const list = Array.from(map.values()).sort((a, b) =>
-      a.name.localeCompare(b.name, 'zh-CN', { numeric: true })
-    )
-    const nameCounts = new Map<string, number>()
-    for (const item of list) nameCounts.set(item.name, (nameCounts.get(item.name) ?? 0) + 1)
-    return list.map((item) => {
-      const duplicated = (nameCounts.get(item.name) ?? 0) > 1
-      const parts = item.folder.replace(/[\\/]+$/, '').split(/[\\/]/)
-      const parent = parts.length >= 2 ? parts[parts.length - 2] : ''
-      return {
-        ...item,
-        displayName: duplicated && parent ? `${parent} / ${item.name}` : item.name
-      }
-    })
-  }, [videos])
+  const hasActiveFilter = Boolean(
+    search.trim() || ratingFilter !== 'all' || analysisFilter !== 'all'
+  )
 
-  useEffect(() => {
-    if (selectedFolder && !folderEntries.some((f) => f.folder === selectedFolder)) {
-      setSelectedFolder('')
-    }
-  }, [selectedFolder, folderEntries])
-
-  const filteredVideos = useMemo(() => {
-    const q = search.trim().toLowerCase()
-    return videos.filter((v) => {
-      if (selectedFolder && (v.folder || '') !== selectedFolder) return false
+  const matchesNonFolderFilters = useCallback(
+    (v: LocalVideoItem): boolean => {
       if (ratingFilter === 'unrated' && v.rating) return false
       if (ratingFilter !== 'all' && ratingFilter !== 'unrated' && v.rating !== ratingFilter) {
         return false
@@ -227,6 +184,7 @@ export default function LocalVideosPage(): React.JSX.Element {
         return false
       }
       if (analysisFilter === 'failed' && v.analysis_status !== 'failed') return false
+      const q = search.trim().toLowerCase()
       if (q) {
         const haystack = [
           v.title,
@@ -241,35 +199,74 @@ export default function LocalVideosPage(): React.JSX.Element {
         if (!haystack.includes(q)) return false
       }
       return true
-    })
-  }, [videos, selectedFolder, search, ratingFilter, analysisFilter])
+    },
+    [search, ratingFilter, analysisFilter]
+  )
 
-  const groupedFolders = useMemo(() => {
-    const map = new Map<string, LocalVideoItem[]>()
-    for (const v of filteredVideos) {
-      const key = v.folder || ''
-      const arr = map.get(key)
-      if (arr) arr.push(v)
-      else map.set(key, [v])
+  const folderTree = useMemo(() => buildFolderTree(videos), [videos])
+
+  const folderTrail = useMemo(() => {
+    if (!selectedFolder) return []
+    return findFolderTrail(folderTree.roots, selectedFolder) ?? []
+  }, [folderTree.roots, selectedFolder])
+
+  const currentFolderNode = folderTrail.length > 0 ? folderTrail[folderTrail.length - 1] : null
+
+  useEffect(() => {
+    if (selectedFolder && !currentFolderNode) {
+      setSelectedFolder('')
     }
-    const labelMap = new Map(folderEntries.map((f) => [f.folder, f.displayName]))
-    return Array.from(map.entries())
-      .map(([folder, items]) => ({
-        folder,
-        label: labelMap.get(folder) || folderBasename(folder) || '未分类目录',
-        items
-      }))
-      .sort((a, b) => a.label.localeCompare(b.label, 'zh-CN', { numeric: true }))
-  }, [filteredVideos, folderEntries])
+  }, [selectedFolder, currentFolderNode])
 
-  const toggleFolderCollapsed = (folder: string): void => {
-    setCollapsedFolders((prev) => {
+  const enterFolder = useCallback(
+    (path: string): void => {
+      setSelectedFolder(path)
+      setSelectedIds(new Set())
+      setLastClickedId(null)
+      if (path) {
+        const trail = findFolderTrail(folderTree.roots, path)
+        if (trail && trail.length > 0) {
+          setExpandedTreePaths((prev) => {
+            const next = new Set(prev)
+            trail.forEach((n) => next.add(n.path))
+            return next
+          })
+        }
+      }
+    },
+    [folderTree.roots]
+  )
+
+  const toggleTreeExpanded = useCallback((path: string): void => {
+    setExpandedTreePaths((prev) => {
       const next = new Set(prev)
-      if (next.has(folder)) next.delete(folder)
-      else next.add(folder)
+      if (next.has(path)) next.delete(path)
+      else next.add(path)
       return next
     })
-  }
+  }, [])
+
+  const scopedVideos = useMemo(() => {
+    const base = currentFolderNode ? currentFolderNode.allVideos : videos
+    return base.filter(matchesNonFolderFilters)
+  }, [currentFolderNode, videos, matchesNonFolderFilters])
+
+  const currentSubFolders = useMemo(
+    () => (currentFolderNode ? currentFolderNode.children : folderTree.roots),
+    [currentFolderNode, folderTree.roots]
+  )
+
+  const currentDirectVideos = useMemo(() => {
+    const direct = currentFolderNode ? currentFolderNode.directVideos : folderTree.looseVideos
+    return direct.filter(matchesNonFolderFilters)
+  }, [currentFolderNode, folderTree.looseVideos, matchesNonFolderFilters])
+
+  // 是否以「文件夹收纳卡片」形态渲染（有筛选/搜索或切到平铺视图时直接平铺匹配视频）
+  const showFolderCards =
+    folderViewMode === 'folders' && !hasActiveFilter && currentSubFolders.length > 0
+
+  // 当前界面可见的视频列表（用于播放器 ←/→ 切换、全选当前、Shift 区间连选）
+  const filteredVideos = showFolderCards ? currentDirectVideos : scopedVideos
 
   const analyzingCount = useMemo(
     () => videos.filter((v) => v.analysis_status === 'analyzing').length,
@@ -743,7 +740,7 @@ export default function LocalVideosPage(): React.JSX.Element {
 
           <div className="flex-1" />
 
-          {folderEntries.length > 0 && (
+          {folderTree.roots.length > 0 && (
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
@@ -753,46 +750,51 @@ export default function LocalVideosPage(): React.JSX.Element {
                     ? 'border-[#0A84FF]/40 bg-[#E8F0FE] font-medium text-[#0A84FF]'
                     : 'border-[var(--border)] bg-white text-[var(--text-secondary)] hover:bg-[var(--surface-muted)]'
                 }`}
-                title="显示或隐藏左侧文件夹栏"
+                title="显示或隐藏左侧目录树"
               >
                 <Folder size={13} />
-                目录栏 ({folderEntries.length})
+                目录树
               </button>
-              {!selectedFolder && (
-                <button
-                  type="button"
-                  onClick={() => setGroupByFolder((v) => !v)}
-                  className={`flex h-8 items-center gap-1.5 rounded-[7px] border px-2.5 text-xs transition-colors ${
-                    groupByFolder
-                      ? 'border-[#0A84FF]/40 bg-[#E8F0FE] font-medium text-[#0A84FF]'
-                      : 'border-[var(--border)] bg-white text-[var(--text-secondary)] hover:bg-[var(--surface-muted)]'
-                  }`}
-                  title="切换按文件夹分组收纳 / 平铺视图"
-                >
-                  <LayoutGrid size={13} />
-                  {groupByFolder ? '按文件夹分组' : '平铺视图'}
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() =>
+                  setFolderViewMode((m) => (m === 'folders' ? 'flat' : 'folders'))
+                }
+                className={`flex h-8 items-center gap-1.5 rounded-[7px] border px-2.5 text-xs transition-colors ${
+                  folderViewMode === 'folders'
+                    ? 'border-[#0A84FF]/40 bg-[#E8F0FE] font-medium text-[#0A84FF]'
+                    : 'border-[var(--border)] bg-white text-[var(--text-secondary)] hover:bg-[var(--surface-muted)]'
+                }`}
+                title="切换按文件夹卡片收纳 / 平铺展开当前目录下所有视频"
+              >
+                <LayoutGrid size={13} />
+                {folderViewMode === 'folders' ? '文件夹收纳' : '平铺全部'}
+              </button>
             </div>
           )}
         </div>
       </div>
 
-      {/* 主体：左侧文件夹收纳栏 + 右侧视频区 */}
+      {/* 主体：左侧树形目录栏 + 右侧文件夹/视频区 */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {showFolderSidebar && folderEntries.length > 0 && (
-          <aside className="flex w-[228px] shrink-0 flex-col border-r border-[var(--border)] bg-[var(--surface)]/70">
+        {showFolderSidebar && folderTree.roots.length > 0 && (
+          <aside className="flex w-[236px] shrink-0 flex-col border-r border-[var(--border)] bg-[var(--surface)]/70">
             <div className="flex items-center justify-between px-3.5 py-2.5 text-[11px] font-semibold text-[var(--text-tertiary)]">
-              <span>文件夹收纳</span>
-              <span>{folderEntries.length} 个目录</span>
+              <span>目录树</span>
+              {expandedTreePaths.size > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setExpandedTreePaths(new Set())}
+                  className="font-normal text-[#0A84FF] hover:underline"
+                >
+                  全部收起
+                </button>
+              )}
             </div>
             <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-2 pb-3">
               <button
                 type="button"
-                onClick={() => {
-                  setSelectedFolder('')
-                  setSelectedIds(new Set())
-                }}
+                onClick={() => enterFolder('')}
                 className={`flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors ${
                   selectedFolder === ''
                     ? 'bg-[#E8F0FE] font-semibold text-[#0A84FF]'
@@ -800,74 +802,27 @@ export default function LocalVideosPage(): React.JSX.Element {
                 }`}
               >
                 <FolderOpen size={14} className="shrink-0" />
-                <span className="min-w-0 flex-1 truncate">全部视频</span>
+                <span className="min-w-0 flex-1 truncate">全部目录</span>
                 <span className="shrink-0 font-mono text-[11px] opacity-75">{videos.length}</span>
               </button>
-              {folderEntries.map((entry) => {
-                const active = selectedFolder === entry.folder
-                return (
-                  <div
-                    key={entry.folder || '__root__'}
-                    className={`group flex items-center gap-1 rounded-lg px-2 py-1.5 transition-colors ${
-                      active
-                        ? 'bg-[#E8F0FE] text-[#0A84FF]'
-                        : 'text-[var(--text-primary)] hover:bg-[var(--surface-muted)]'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      title={entry.folder}
-                      onClick={() => {
-                        setSelectedFolder(entry.folder)
-                        setSelectedIds(new Set())
-                      }}
-                      className="flex min-w-0 flex-1 items-center gap-2 text-left text-xs"
-                    >
-                      <Folder
-                        size={14}
-                        className={`shrink-0 ${active ? 'text-[#0A84FF]' : 'text-[var(--text-tertiary)]'}`}
-                      />
-                      <span className={`min-w-0 flex-1 truncate ${active ? 'font-semibold' : ''}`}>
-                        {entry.displayName}
-                      </span>
-                      <span className="shrink-0 font-mono text-[11px] opacity-70">
-                        {entry.count}
-                      </span>
-                    </button>
-                    <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex">
-                      {entry.unanalyzedIds.length > 0 && (
-                        <button
-                          type="button"
-                          title={`AI 分析该目录未分析的 ${entry.unanalyzedIds.length} 个视频`}
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            void handleAnalyzeIds(entry.unanalyzedIds)
-                          }}
-                          className="rounded p-1 text-[var(--text-secondary)] hover:bg-white hover:text-[#0A84FF]"
-                        >
-                          <Sparkles size={12} />
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        title="移出该文件夹下的全部视频"
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          openRemoveDialog(entry.allIds)
-                        }}
-                        className="rounded p-1 text-[var(--text-secondary)] hover:bg-white hover:text-[#FF3B30]"
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                    </div>
-                  </div>
-                )
-              })}
+              {folderTree.roots.map((node) => (
+                <FolderTreeRow
+                  key={node.path}
+                  node={node}
+                  depth={0}
+                  selectedPath={selectedFolder}
+                  expandedPaths={expandedTreePaths}
+                  onSelect={enterFolder}
+                  onToggleExpand={toggleTreeExpanded}
+                  onAnalyze={(ids) => void handleAnalyzeIds(ids)}
+                  onRemove={openRemoveDialog}
+                />
+              ))}
             </div>
           </aside>
         )}
 
-      {/* Grid */}
+      {/* 主内容区 */}
       <main
         ref={mainScrollRef}
         onMouseDown={handleGridMouseDown}
@@ -879,113 +834,141 @@ export default function LocalVideosPage(): React.JSX.Element {
           <div className="grid h-full place-items-center text-sm text-[var(--text-tertiary)]">
             加载中…
           </div>
-        ) : filteredVideos.length === 0 ? (
+        ) : videos.length === 0 ? (
           <div className="grid h-full min-h-80 place-items-center text-center">
             <div className="max-w-sm">
               <Video className="mx-auto mb-3 text-[var(--text-tertiary)]" size={42} />
-              <p className="text-sm font-medium text-[var(--text-primary)]">
-                {videos.length === 0 ? '还没有导入本地视频' : '没有符合筛选条件的视频'}
-              </p>
+              <p className="text-sm font-medium text-[var(--text-primary)]">还没有导入本地视频</p>
               <p className="mt-1 text-xs text-[var(--text-tertiary)]">
-                {videos.length === 0
-                  ? '可直接把视频文件或文件夹拖到这里，或点击上方按钮导入。导入后仅作本地播放与 AI 分析，不影响创作者和作品库。'
-                  : '试试清空搜索词或切换筛选条件'}
+                可直接把视频文件或文件夹拖到这里，或点击上方按钮导入。导入后仅作本地播放与 AI 分析，不影响创作者和作品库。
               </p>
-              {videos.length === 0 && (
-                <div className="mt-4 flex justify-center gap-2">
-                  <Button
-                    size="sm"
-                    onClick={() => void handleImportFiles()}
-                    className="h-8 bg-[#0A84FF] text-xs text-white hover:bg-[#0060D5]"
-                  >
-                    <FileVideo size={13} className="mr-1.5" />
-                    选择视频文件
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => void handleImportFolder()}
-                    className="h-8 text-xs"
-                  >
-                    <FolderPlus size={13} className="mr-1.5" />
-                    选择文件夹
-                  </Button>
-                </div>
-              )}
+              <div className="mt-4 flex justify-center gap-2">
+                <Button
+                  size="sm"
+                  onClick={() => void handleImportFiles()}
+                  className="h-8 bg-[#0A84FF] text-xs text-white hover:bg-[#0060D5]"
+                >
+                  <FileVideo size={13} className="mr-1.5" />
+                  选择视频文件
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void handleImportFolder()}
+                  className="h-8 text-xs"
+                >
+                  <FolderPlus size={13} className="mr-1.5" />
+                  选择文件夹
+                </Button>
+              </div>
             </div>
           </div>
-        ) : !selectedFolder && groupByFolder ? (
-          <div className="space-y-5">
-            {groupedFolders.map((group) => {
-              const collapsed = collapsedFolders.has(group.folder)
-              const unanalyzedInGroup = group.items
-                .filter((v) => v.analysis_status === 'idle' || v.analysis_status === 'failed')
-                .map((v) => v.id)
-              return (
-                <section
-                  key={group.folder || '__root__'}
-                  className="rounded-xl border border-[var(--border)] bg-[var(--surface)]/60"
-                >
-                  <div
-                    data-no-marquee
-                    className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5"
+        ) : (
+          <div className="space-y-4">
+            {/* 面包屑导航条 */}
+            {folderTrail.length > 0 && (
+              <div
+                data-no-marquee
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-xs"
+              >
+                <div className="flex min-w-0 flex-wrap items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => enterFolder('')}
+                    className="rounded px-1.5 py-0.5 text-[var(--text-secondary)] hover:bg-[var(--surface-muted)] hover:text-[var(--text-primary)]"
                   >
-                    <button
-                      type="button"
-                      onClick={() => toggleFolderCollapsed(group.folder)}
-                      className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                    >
-                      {collapsed ? (
-                        <ChevronRight size={15} className="shrink-0 text-[var(--text-tertiary)]" />
-                      ) : (
-                        <ChevronDown size={15} className="shrink-0 text-[var(--text-tertiary)]" />
-                      )}
-                      <Folder size={15} className="shrink-0 text-[#0A84FF]" />
-                      <span className="truncate text-sm font-semibold text-[var(--text-primary)]">
-                        {group.label}
-                      </span>
-                      <span className="shrink-0 rounded-full bg-[var(--surface-muted)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
-                        {group.items.length}
-                      </span>
-                      {group.folder && (
-                        <span
-                          className="hidden min-w-0 truncate text-[11px] text-[var(--text-tertiary)] md:inline"
-                          title={group.folder}
-                        >
-                          {group.folder}
-                        </span>
-                      )}
-                    </button>
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedFolder(group.folder)}
-                        className="rounded-md border border-[var(--border)] bg-white px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--surface-muted)]"
-                      >
-                        仅看此目录
-                      </button>
-                      {unanalyzedInGroup.length > 0 && (
+                    全部目录
+                  </button>
+                  {folderTrail.map((crumb, idx) => {
+                    const isLast = idx === folderTrail.length - 1
+                    return (
+                      <span key={crumb.path} className="flex items-center gap-1">
+                        <ChevronRight size={13} className="text-[var(--text-tertiary)]" />
                         <button
                           type="button"
-                          onClick={() => void handleAnalyzeIds(unanalyzedInGroup)}
-                          className="flex items-center gap-1 rounded-md bg-[#E8F0FE] px-2 py-1 text-[11px] font-medium text-[#0A84FF] hover:bg-[#D2E3FC]"
+                          title={crumb.path}
+                          onClick={() => !isLast && enterFolder(crumb.path)}
+                          className={`max-w-[220px] truncate rounded px-1.5 py-0.5 ${
+                            isLast
+                              ? 'font-semibold text-[var(--text-primary)]'
+                              : 'text-[var(--text-secondary)] hover:bg-[var(--surface-muted)] hover:text-[var(--text-primary)]'
+                          }`}
                         >
-                          <Sparkles size={11} />
-                          分析本目录 ({unanalyzedInGroup.length})
+                          {crumb.name}
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => openRemoveDialog(group.items.map((v) => v.id))}
-                        className="rounded-md border border-[#FF3B30]/30 bg-white px-2 py-1 text-[11px] text-[#FF3B30] hover:bg-[#FF3B30]/10"
-                      >
-                        移出目录
-                      </button>
-                    </div>
+                      </span>
+                    )
+                  })}
+                  {currentFolderNode && (
+                    <span className="ml-1.5 rounded-full bg-[var(--surface-muted)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
+                      {currentFolderNode.totalCount} 个视频
+                    </span>
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      enterFolder(
+                        folderTrail.length >= 2 ? folderTrail[folderTrail.length - 2].path : ''
+                      )
+                    }
+                    className="flex items-center gap-1 rounded-md border border-[var(--border)] bg-white px-2 py-1 text-[11px] text-[var(--text-primary)] hover:bg-[var(--surface-muted)]"
+                  >
+                    <ChevronLeft size={12} />
+                    返回上一级
+                  </button>
+                  {currentFolderNode && currentFolderNode.unanalyzedIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void handleAnalyzeIds(currentFolderNode.unanalyzedIds)}
+                      className="flex items-center gap-1 rounded-md bg-[#E8F0FE] px-2 py-1 text-[11px] font-medium text-[#0A84FF] hover:bg-[#D2E3FC]"
+                    >
+                      <Sparkles size={11} />
+                      分析此目录 ({currentFolderNode.unanalyzedIds.length})
+                    </button>
+                  )}
+                  {currentFolderNode && (
+                    <button
+                      type="button"
+                      onClick={() => openRemoveDialog(currentFolderNode.allIds)}
+                      className="rounded-md border border-[#FF3B30]/30 bg-white px-2 py-1 text-[11px] text-[#FF3B30] hover:bg-[#FF3B30]/10"
+                    >
+                      移出此目录
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {showFolderCards ? (
+              <div className="space-y-6">
+                {/* 文件夹卡片区 */}
+                <section className="space-y-2.5">
+                  <div className="flex items-center justify-between text-xs text-[var(--text-tertiary)]">
+                    <span>文件夹（{currentSubFolders.length}）— 点击进入</span>
                   </div>
-                  {!collapsed && (
-                    <div className="grid grid-cols-[repeat(auto-fill,minmax(176px,1fr))] gap-3.5 border-t border-[var(--border)] p-3.5">
-                      {group.items.map((video) => (
+                  <div className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-4">
+                    {currentSubFolders.map((folder) => (
+                      <FolderCard
+                        key={folder.path}
+                        node={folder}
+                        onEnter={enterFolder}
+                        onAnalyze={(ids) => void handleAnalyzeIds(ids)}
+                        onRemove={openRemoveDialog}
+                      />
+                    ))}
+                  </div>
+                </section>
+
+                {/* 当前目录直属视频 */}
+                {currentDirectVideos.length > 0 && (
+                  <section className="space-y-2.5">
+                    <div className="text-xs text-[var(--text-tertiary)]">
+                      当前目录视频（{currentDirectVideos.length}）
+                    </div>
+                    <div className="grid grid-cols-[repeat(auto-fill,minmax(176px,1fr))] gap-4">
+                      {currentDirectVideos.map((video) => (
                         <LocalVideoCard
                           key={video.id}
                           video={video}
@@ -996,48 +979,35 @@ export default function LocalVideosPage(): React.JSX.Element {
                         />
                       ))}
                     </div>
-                  )}
-                </section>
-              )
-            })}
-          </div>
-        ) : (
-          <div className="space-y-3">
-            {selectedFolder && (
-              <div
-                data-no-marquee
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-xs"
-              >
-                <div className="flex min-w-0 items-center gap-2">
-                  <FolderOpen size={14} className="shrink-0 text-[#0A84FF]" />
-                  <span className="font-semibold text-[var(--text-primary)]">
-                    {folderBasename(selectedFolder)}
-                  </span>
-                  <span className="truncate text-[11px] text-[var(--text-tertiary)]">
-                    {selectedFolder}
-                  </span>
+                  </section>
+                )}
+              </div>
+            ) : filteredVideos.length === 0 ? (
+              <div className="grid min-h-72 place-items-center text-center">
+                <div className="max-w-sm">
+                  <Video className="mx-auto mb-3 text-[var(--text-tertiary)]" size={38} />
+                  <p className="text-sm font-medium text-[var(--text-primary)]">
+                    没有符合筛选条件的视频
+                  </p>
+                  <p className="mt-1 text-xs text-[var(--text-tertiary)]">
+                    试试清空搜索词或切换评级 / 分析状态筛选
+                  </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setSelectedFolder('')}
-                  className="shrink-0 text-xs text-[#0A84FF] hover:underline"
-                >
-                  返回全部目录
-                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(176px,1fr))] gap-4">
+                {filteredVideos.map((video) => (
+                  <LocalVideoCard
+                    key={video.id}
+                    video={video}
+                    isSelected={selectedIds.has(video.id)}
+                    multiSelectMode={selectedIds.size > 0}
+                    stageText={stageMap[video.id]}
+                    onClick={handleCardClick}
+                  />
+                ))}
               </div>
             )}
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(176px,1fr))] gap-4">
-              {filteredVideos.map((video) => (
-                <LocalVideoCard
-                  key={video.id}
-                  video={video}
-                  isSelected={selectedIds.has(video.id)}
-                  multiSelectMode={selectedIds.size > 0}
-                  stageText={stageMap[video.id]}
-                  onClick={handleCardClick}
-                />
-              ))}
-            </div>
           </div>
         )}
       </main>
@@ -1173,6 +1143,217 @@ export default function LocalVideosPage(): React.JSX.Element {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+    </div>
+  )
+}
+
+function FolderTreeRow({
+  node,
+  depth,
+  selectedPath,
+  expandedPaths,
+  onSelect,
+  onToggleExpand,
+  onAnalyze,
+  onRemove
+}: {
+  node: FolderTreeNode
+  depth: number
+  selectedPath: string
+  expandedPaths: Set<string>
+  onSelect: (path: string) => void
+  onToggleExpand: (path: string) => void
+  onAnalyze: (ids: number[]) => void
+  onRemove: (ids: number[]) => void
+}): React.JSX.Element {
+  const hasChildren = node.children.length > 0
+  const expanded = expandedPaths.has(node.path)
+  const active = selectedPath.toLowerCase() === node.path.toLowerCase()
+
+  return (
+    <div>
+      <div
+        className={`group flex items-center gap-0.5 rounded-lg py-1.5 pr-1.5 transition-colors ${
+          active
+            ? 'bg-[#E8F0FE] text-[#0A84FF]'
+            : 'text-[var(--text-primary)] hover:bg-[var(--surface-muted)]'
+        }`}
+        style={{ paddingLeft: `${Math.min(depth, 5) * 14 + 6}px` }}
+      >
+        {hasChildren ? (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation()
+              onToggleExpand(node.path)
+            }}
+            className="grid h-5 w-5 shrink-0 place-items-center rounded hover:bg-black/5"
+            aria-label={expanded ? '收起子目录' : '展开子目录'}
+          >
+            {expanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+          </button>
+        ) : (
+          <span className="h-5 w-5 shrink-0" />
+        )}
+        <button
+          type="button"
+          title={node.path}
+          onClick={() => onSelect(node.path)}
+          className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-xs"
+        >
+          {expanded && hasChildren ? (
+            <FolderOpen
+              size={14}
+              className={`shrink-0 ${active ? 'text-[#0A84FF]' : 'text-[#0A84FF]/80'}`}
+            />
+          ) : (
+            <Folder
+              size={14}
+              className={`shrink-0 ${active ? 'text-[#0A84FF]' : 'text-[var(--text-tertiary)]'}`}
+            />
+          )}
+          <span className={`min-w-0 flex-1 truncate ${active ? 'font-semibold' : ''}`}>
+            {node.name}
+          </span>
+          <span className="shrink-0 font-mono text-[11px] opacity-70">{node.totalCount}</span>
+        </button>
+        <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex">
+          {node.unanalyzedIds.length > 0 && (
+            <button
+              type="button"
+              title={`AI 分析该目录及子目录下 ${node.unanalyzedIds.length} 个未分析视频`}
+              onClick={(e) => {
+                e.stopPropagation()
+                onAnalyze(node.unanalyzedIds)
+              }}
+              className="rounded p-1 text-[var(--text-secondary)] hover:bg-white hover:text-[#0A84FF]"
+            >
+              <Sparkles size={11} />
+            </button>
+          )}
+          <button
+            type="button"
+            title="移出该目录及子目录下全部视频"
+            onClick={(e) => {
+              e.stopPropagation()
+              onRemove(node.allIds)
+            }}
+            className="rounded p-1 text-[var(--text-secondary)] hover:bg-white hover:text-[#FF3B30]"
+          >
+            <Trash2 size={11} />
+          </button>
+        </div>
+      </div>
+      {hasChildren && expanded && (
+        <div className="space-y-0.5">
+          {node.children.map((child) => (
+            <FolderTreeRow
+              key={child.path}
+              node={child}
+              depth={depth + 1}
+              selectedPath={selectedPath}
+              expandedPaths={expandedPaths}
+              onSelect={onSelect}
+              onToggleExpand={onToggleExpand}
+              onAnalyze={onAnalyze}
+              onRemove={onRemove}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function FolderCard({
+  node,
+  onEnter,
+  onAnalyze,
+  onRemove
+}: {
+  node: FolderTreeNode
+  onEnter: (path: string) => void
+  onAnalyze: (ids: number[]) => void
+  onRemove: (ids: number[]) => void
+}): React.JSX.Element {
+  const covers = node.previewCovers
+  return (
+    <div
+      data-no-marquee
+      onClick={() => onEnter(node.path)}
+      className="group relative flex cursor-pointer flex-col gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] p-2.5 text-left transition hover:border-[#0A84FF]/50 hover:shadow-sm"
+    >
+      <div className="relative aspect-video overflow-hidden rounded-lg bg-[#1D1D1F]">
+        {covers.length >= 2 ? (
+          <div className="grid h-full w-full grid-cols-2 grid-rows-2 gap-0.5 bg-[#121214]">
+            {Array.from({ length: 4 }).map((_, i) =>
+              covers[i] ? (
+                <img
+                  key={i}
+                  src={toMediaSrc(covers[i])}
+                  alt=""
+                  loading="lazy"
+                  draggable={false}
+                  className="h-full w-full object-cover select-none"
+                />
+              ) : (
+                <div key={i} className="bg-[#242428]" />
+              )
+            )}
+          </div>
+        ) : covers.length === 1 ? (
+          <img
+            src={toMediaSrc(covers[0])}
+            alt=""
+            loading="lazy"
+            draggable={false}
+            className="h-full w-full object-cover select-none"
+          />
+        ) : (
+          <div className="grid h-full place-items-center bg-[#F2F2F7] text-[#0A84FF]">
+            <Folder size={36} />
+          </div>
+        )}
+        <div className="absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/65 to-transparent" />
+        <span className="absolute left-2 top-2 flex items-center gap-1 rounded-md bg-black/55 px-1.5 py-0.5 text-[10px] font-medium text-white backdrop-blur-sm">
+          <Folder size={11} />
+          {node.children.length > 0
+            ? `${node.children.length} 个子目录 · ${node.totalCount} 视频`
+            : `${node.totalCount} 个视频`}
+        </span>
+        <div
+          className="absolute right-1.5 top-1.5 hidden items-center gap-1 group-hover:flex"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {node.unanalyzedIds.length > 0 && (
+            <button
+              type="button"
+              title={`AI 分析此目录未分析的 ${node.unanalyzedIds.length} 个视频`}
+              onClick={() => onAnalyze(node.unanalyzedIds)}
+              className="grid h-6 w-6 place-items-center rounded-md bg-black/60 text-white hover:bg-[#0A84FF]"
+            >
+              <Sparkles size={12} />
+            </button>
+          )}
+          <button
+            type="button"
+            title="移出此目录及子目录下全部视频"
+            onClick={() => onRemove(node.allIds)}
+            className="grid h-6 w-6 place-items-center rounded-md bg-black/60 text-white hover:bg-[#FF3B30]"
+          >
+            <Trash2 size={12} />
+          </button>
+        </div>
+      </div>
+
+      <div className="flex min-w-0 flex-col gap-0.5 px-0.5">
+        <p className="truncate text-sm font-semibold text-[var(--text-primary)]" title={node.name}>
+          {node.name}
+        </p>
+        <p className="truncate text-[11px] text-[var(--text-tertiary)]" title={node.path}>
+          {node.path}
+        </p>
+      </div>
     </div>
   )
 }
