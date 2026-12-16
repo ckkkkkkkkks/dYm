@@ -86,6 +86,7 @@ export default function LocalVideosPage(): React.JSX.Element {
   const [ratingFilter, setRatingFilter] = useState<RatingFilter>('all')
   const [analysisFilter, setAnalysisFilter] = useState<AnalysisFilter>('all')
   const [stageMap, setStageMap] = useState<Record<number, string>>({})
+  const [metaPending, setMetaPending] = useState(0)
   const [activeVideoId, setActiveVideoId] = useState<number | null>(null)
 
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set())
@@ -127,6 +128,14 @@ export default function LocalVideosPage(): React.JSX.Element {
   useEffect(() => {
     void loadVideos()
     const unsubscribe = window.api.localVideos.onProgress((event) => {
+      if (event.metaUpdated) {
+        setMetaPending(event.metaPending ?? 0)
+        if (event.item) {
+          const updated = event.item
+          setVideos((prev) => prev.map((v) => (v.id === updated.id ? updated : v)))
+        }
+        return
+      }
       if (event.status === 'analyzing') {
         const label = event.stage ? ANALYSIS_STAGE_LABELS[event.stage as AnalysisStage] : '分析中'
         const text = event.detail ? `${label} · ${event.detail}` : label
@@ -529,6 +538,12 @@ export default function LocalVideosPage(): React.JSX.Element {
             <span className="text-xs leading-[1.75] text-[var(--text-tertiary)]">
               共 {videos.length} 个 · 已分析 {analyzedCount} 个 · 仅引用原路径，不混入作品库
             </span>
+            {metaPending > 0 && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-[#E8F0FE] px-2 py-0.5 text-[11px] font-medium text-[#0A84FF]">
+                <Loader2 size={11} className="animate-spin" />
+                正在逐个生成封面（剩余 {metaPending} 个）
+              </span>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button

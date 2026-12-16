@@ -45,4 +45,8 @@ export interface LocalVideoProgressEvent {
   stage?: AnalysisStage
   detail?: string
   error?: string
+  /** 为 true 表示后台逐个探测时长/生成封面完成，携带最新条目供界面局部刷新 */
+  metaUpdated?: boolean
+  item?: LocalVideoItem
+  metaPending?: number
 }

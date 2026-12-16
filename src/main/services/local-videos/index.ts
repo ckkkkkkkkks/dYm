@@ -65,6 +65,11 @@ const PROGRESS_CHANNEL = 'localVideos:progress'
 const activeIds = new Set<number>()
 let activeController: AbortController | null = null
 
+/** 后台串行元数据/封面生成队列：一次只处理 1 个文件，避免大视频并发读盘卡死 */
+const metaQueue: number[] = []
+const metaQueuedSet = new Set<number>()
+let metaWorkerRunning = false
+
 function coversDir(): string {
   const dir = join(app.getPath('userData'), 'local-video-covers')
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
@@ -168,12 +173,25 @@ async function generateCoverThumbnail(videoPath: string): Promise<string> {
   const seconds = getVideoCoverFrameSeconds()
 
   const tryExtract = async (sec: number): Promise<boolean> => {
-    const args =
-      sec > 0
-        ? ['-ss', String(sec), '-i', videoPath, '-frames:v', '1', '-q:v', '4', '-f', 'image2', outPath]
-        : ['-i', videoPath, '-frames:v', '1', '-q:v', '4', '-f', 'image2', outPath]
+    const args = [
+      ...(sec > 0 ? ['-ss', String(sec)] : []),
+      '-i',
+      videoPath,
+      '-an',
+      '-sn',
+      '-dn',
+      '-frames:v',
+      '1',
+      '-vf',
+      "scale='min(640,iw)':-2",
+      '-q:v',
+      '4',
+      '-f',
+      'image2',
+      outPath
+    ]
     try {
-      await runFfmpeg(args, { timeoutMs: 30_000 })
+      await runFfmpeg(args, { timeoutMs: 15_000 })
       return existsSync(outPath) && statSync(outPath).size > 0
     } catch {
       return false
@@ -185,6 +203,64 @@ async function generateCoverThumbnail(videoPath: string): Promise<string> {
   return ok ? outPath : ''
 }
 
+function enqueueMetaExtraction(ids: number[]): void {
+  for (const id of ids) {
+    if (metaQueuedSet.has(id)) continue
+    metaQueuedSet.add(id)
+    metaQueue.push(id)
+  }
+  if (!metaWorkerRunning) {
+    void drainMetaQueue()
+  }
+}
+
+async function drainMetaQueue(): Promise<void> {
+  if (metaWorkerRunning) return
+  metaWorkerRunning = true
+  try {
+    while (metaQueue.length > 0) {
+      const id = metaQueue.shift()!
+      metaQueuedSet.delete(id)
+
+      const row = getLocalVideoRowById(id)
+      if (!row || !existsSync(row.file_path)) {
+        broadcastProgress({
+          id,
+          status: 'idle',
+          metaUpdated: true,
+          metaPending: metaQueue.length
+        })
+        continue
+      }
+
+      try {
+        // 严格串行：先 ffprobe 再 ffmpeg 抽 1 帧缩略图，大文件不抢磁盘 IO
+        const info = await probeMedia(row.file_path).catch(() => null)
+        const coverPath = await generateCoverThumbnail(row.file_path).catch(() => '')
+        updateLocalVideoMeta(row.id, {
+          cover_path: coverPath || undefined,
+          duration: info?.duration,
+          width: info?.width,
+          height: info?.height
+        })
+      } catch {
+        /* 探测/抽帧失败不影响播放 */
+      }
+
+      const fresh = getLocalVideoRowById(id)
+      broadcastProgress({
+        id,
+        status: fresh ? (activeIds.has(id) ? 'analyzing' : fresh.analysis_status) : 'idle',
+        metaUpdated: true,
+        item: fresh ? toLocalVideoItem(fresh) : undefined,
+        metaPending: metaQueue.length
+      })
+    }
+  } finally {
+    metaWorkerRunning = false
+  }
+}
+
 export function listLocalVideos(): LocalVideoItem[] {
   return listLocalVideoRows().map(toLocalVideoItem)
 }
@@ -193,7 +269,7 @@ export async function importLocalVideoPaths(rawPaths: string[]): Promise<LocalVi
   const files = collectVideoFilesFromPaths(rawPaths)
   let imported = 0
   let skipped = 0
-  const inserted: DbLocalVideoRow[] = []
+  const insertedIds: number[] = []
 
   for (const filePath of files) {
     if (getLocalVideoRowByPath(filePath)) {
@@ -214,31 +290,13 @@ export async function importLocalVideoPaths(rawPaths: string[]): Promise<LocalVi
       folder,
       file_size: size
     })
-    inserted.push(row)
+    insertedIds.push(row.id)
     imported++
   }
 
-  // 并发补齐时长、分辨率与封面缩略图，不阻塞入库
-  if (inserted.length > 0) {
-    await runWithConcurrency(
-      inserted.map((row) => async () => {
-        try {
-          const [info, coverPath] = await Promise.all([
-            probeMedia(row.file_path).catch(() => null),
-            generateCoverThumbnail(row.file_path).catch(() => '')
-          ])
-          updateLocalVideoMeta(row.id, {
-            cover_path: coverPath || undefined,
-            duration: info?.duration,
-            width: info?.width,
-            height: info?.height
-          })
-        } catch {
-          /* 探测/抽帧失败不影响播放 */
-        }
-      }),
-      4
-    )
+  // 立即入库返回，封面与时长放到后台逐个串行生成，大文件绝不卡住导入
+  if (insertedIds.length > 0) {
+    enqueueMetaExtraction(insertedIds)
   }
 
   return { imported, skipped, total: files.length }
@@ -328,6 +386,13 @@ export function stopLocalVideoAnalysis(): void {
 
 export function initLocalVideosService(): void {
   resetStaleLocalVideoAnalysis()
+  // 上次中途退出时还没来得及生成封面的条目，启动后在后台逐个补齐
+  const missing = listLocalVideoRows()
+    .filter((row) => !row.cover_path && existsSync(row.file_path))
+    .map((row) => row.id)
+  if (missing.length > 0) {
+    enqueueMetaExtraction(missing)
+  }
 }
 
 function isRetryableError(error: unknown): boolean {
