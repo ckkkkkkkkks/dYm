@@ -252,6 +252,10 @@ export function initDatabase(): void {
     )
   `)
   database.exec(`CREATE INDEX IF NOT EXISTS idx_local_videos_rating ON local_videos(rating)`)
+  ensureColumn(database, 'local_videos', 'file_hash', "TEXT DEFAULT ''")
+  database.exec(
+    `CREATE INDEX IF NOT EXISTS idx_local_videos_size_hash ON local_videos(file_size, file_hash)`
+  )
 
   const defaultSettings = [
     { key: 'douyin_cookie', value: '' },

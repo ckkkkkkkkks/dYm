@@ -30,7 +30,9 @@ import type { PoolStatus } from '../shared/pool'
 import type {
   LocalVideoImportResult,
   LocalVideoItem,
-  LocalVideoProgressEvent
+  LocalVideoMoveResult,
+  LocalVideoProgressEvent,
+  LocalVideoSyncResult
 } from '../shared/local-videos'
 
 const dbAPI = {
@@ -519,6 +521,9 @@ const localVideosAPI = {
   pickFolder: (): Promise<LocalVideoImportResult> => ipcRenderer.invoke('localVideos:pickFolder'),
   importPaths: (paths: string[]): Promise<LocalVideoImportResult> =>
     ipcRenderer.invoke('localVideos:importPaths', paths),
+  syncFolders: (): Promise<LocalVideoSyncResult> => ipcRenderer.invoke('localVideos:syncFolders'),
+  moveToFolder: (ids: number[], targetDir?: string): Promise<LocalVideoMoveResult> =>
+    ipcRenderer.invoke('localVideos:moveToFolder', ids, targetDir),
   remove: (ids: number[], deleteDiskFiles?: boolean): Promise<number> =>
     ipcRenderer.invoke('localVideos:remove', ids, deleteDiskFiles),
   setRating: (id: number, rating: string): Promise<LocalVideoItem | undefined> =>

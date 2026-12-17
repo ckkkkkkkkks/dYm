@@ -20,7 +20,9 @@ import type { PoolStatus } from '../shared/pool'
 import type {
   LocalVideoImportResult,
   LocalVideoItem,
-  LocalVideoProgressEvent
+  LocalVideoMoveResult,
+  LocalVideoProgressEvent,
+  LocalVideoSyncResult
 } from '../shared/local-videos'
 import type { RatingFilter } from '../shared/rating'
 import type {
@@ -910,6 +912,8 @@ declare global {
     pickFiles: () => Promise<LocalVideoImportResult>
     pickFolder: () => Promise<LocalVideoImportResult>
     importPaths: (paths: string[]) => Promise<LocalVideoImportResult>
+    syncFolders: () => Promise<LocalVideoSyncResult>
+    moveToFolder: (ids: number[], targetDir?: string) => Promise<LocalVideoMoveResult>
     remove: (ids: number[], deleteDiskFiles?: boolean) => Promise<number>
     setRating: (id: number, rating: string) => Promise<LocalVideoItem | undefined>
     batchSetRating: (ids: number[], rating: string) => Promise<number>

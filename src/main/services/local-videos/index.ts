@@ -1,19 +1,32 @@
 import { app, BrowserWindow, dialog, shell } from 'electron'
 import { createHash } from 'crypto'
-import { existsSync, mkdirSync, readdirSync, statSync, type Dirent, type Stats } from 'fs'
-import { rm } from 'fs/promises'
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readSync,
+  statSync,
+  type Dirent,
+  type Stats
+} from 'fs'
+import { copyFile, rename, rm, unlink } from 'fs/promises'
 import { basename, dirname, extname, join, parse, resolve, sep } from 'path'
 import {
   batchSetLocalVideoRating,
   deleteLocalVideoRows,
   getLocalVideoRowById,
   getLocalVideoRowByPath,
+  getSetting,
   insertLocalVideo,
   listLocalVideoRows,
+  relocateLocalVideo,
   resetStaleLocalVideoAnalysis,
   saveLocalVideoAnalysis,
   setLocalVideoAnalysisStatus,
   setLocalVideoRating,
+  setSetting,
   updateLocalVideoMeta,
   type DbLocalVideoRow
 } from '../../database'
@@ -47,7 +60,9 @@ import type {
 import type {
   LocalVideoImportResult,
   LocalVideoItem,
-  LocalVideoProgressEvent
+  LocalVideoMoveResult,
+  LocalVideoProgressEvent,
+  LocalVideoSyncResult
 } from '../../../shared/local-videos'
 
 export const LOCAL_VIDEO_EXTENSIONS = new Set([
@@ -63,6 +78,8 @@ export const LOCAL_VIDEO_EXTENSIONS = new Set([
 ])
 
 const PROGRESS_CHANNEL = 'localVideos:progress'
+const LOCAL_VIDEO_ROOTS_KEY = 'local_video_roots'
+const FINGERPRINT_CHUNK_BYTES = 64 * 1024
 const activeIds = new Set<number>()
 let activeController: AbortController | null = null
 
@@ -96,6 +113,8 @@ export function toLocalVideoItem(row: DbLocalVideoRow): LocalVideoItem {
     cover_path: row.cover_path,
     cover_url_path: row.cover_path && existsSync(row.cover_path) ? toUrlPath(row.cover_path) : '',
     file_size: row.file_size,
+    file_hash: row.file_hash || '',
+    file_missing: !existsSync(row.file_path),
     duration: row.duration,
     width: row.width,
     height: row.height,
@@ -260,14 +279,19 @@ async function drainMetaQueue(): Promise<void> {
       }
 
       try {
-        // 严格串行：先 ffprobe 再 ffmpeg 抽 1 帧缩略图，大文件不抢磁盘 IO
-        const info = await probeMedia(row.file_path).catch(() => null)
-        const coverPath = await generateCoverThumbnail(row.file_path).catch(() => '')
+        // 严格串行：先补齐文件指纹，再 ffprobe 与 ffmpeg 抽 1 帧缩略图，大文件不抢磁盘 IO
+        const fileHash = row.file_hash || computeFileFingerprint(row.file_path, row.file_size)
+        const info = row.duration > 0 ? null : await probeMedia(row.file_path).catch(() => null)
+        const coverPath =
+          row.cover_path && existsSync(row.cover_path)
+            ? ''
+            : await generateCoverThumbnail(row.file_path).catch(() => '')
         updateLocalVideoMeta(row.id, {
           cover_path: coverPath || undefined,
           duration: info?.duration,
           width: info?.width,
-          height: info?.height
+          height: info?.height,
+          file_hash: fileHash && !row.file_hash ? fileHash : undefined
         })
       } catch {
         /* 探测/抽帧失败不影响播放 */
@@ -287,45 +311,303 @@ async function drainMetaQueue(): Promise<void> {
   }
 }
 
+/**
+ * 计算文件快速指纹：SHA-1(文件大小 + 头部 64KB + 尾部 64KB)。
+ * 即使几个 GB 的大视频也只需 <1ms，文件移动/改名后可精准无损匹配回原记录。
+ */
+function computeFileFingerprint(filePath: string, knownSize?: number): string {
+  let fd: number | null = null
+  try {
+    const size = knownSize && knownSize > 0 ? knownSize : statSync(filePath).size
+    if (size <= 0) return ''
+    fd = openSync(filePath, 'r')
+    const hash = createHash('sha1')
+    hash.update(String(size))
+    const headLen = Math.min(FINGERPRINT_CHUNK_BYTES, size)
+    const headBuf = Buffer.allocUnsafe(headLen)
+    const readHead = readSync(fd, headBuf, 0, headLen, 0)
+    hash.update(headBuf.subarray(0, readHead))
+    if (size > FINGERPRINT_CHUNK_BYTES) {
+      const tailLen = Math.min(FINGERPRINT_CHUNK_BYTES, size - FINGERPRINT_CHUNK_BYTES)
+      const tailPos = size - tailLen
+      const tailBuf = Buffer.allocUnsafe(tailLen)
+      const readTail = readSync(fd, tailBuf, 0, tailLen, tailPos)
+      hash.update(tailBuf.subarray(0, readTail))
+    }
+    return hash.digest('hex').slice(0, 24)
+  } catch {
+    return ''
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd)
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+}
+
+function getSavedRoots(): string[] {
+  const raw = getSetting(LOCAL_VIDEO_ROOTS_KEY)
+  const parsed = safeParseJson<string[]>(raw, [])
+  return Array.isArray(parsed) ? parsed.filter((p) => typeof p === 'string' && p.trim()) : []
+}
+
+function compactRoots(dirs: string[]): string[] {
+  const unique = new Map<string, string>()
+  for (const d of dirs) {
+    if (!d || !d.trim()) continue
+    const abs = resolve(d.trim())
+    const key = abs.toLowerCase()
+    if (!unique.has(key)) unique.set(key, abs)
+  }
+  const sorted = Array.from(unique.values()).sort((a, b) => a.length - b.length)
+  const minimal: string[] = []
+  for (const dir of sorted) {
+    const lower = dir.toLowerCase()
+    const covered = minimal.some((root) => {
+      const rl = root.toLowerCase()
+      return lower === rl || lower.startsWith(rl + sep)
+    })
+    if (!covered) minimal.push(dir)
+  }
+  return minimal
+}
+
+function rememberRoots(dirs: string[]): void {
+  if (dirs.length === 0) return
+  const merged = compactRoots([...getSavedRoots(), ...dirs])
+  setSetting(LOCAL_VIDEO_ROOTS_KEY, JSON.stringify(merged))
+}
+
+function findRelocationMatch(
+  filePath: string,
+  size: number,
+  hash: string,
+  missingRows: DbLocalVideoRow[]
+): DbLocalVideoRow | null {
+  if (missingRows.length === 0 || size <= 0) return null
+  // 1) 优先指纹 + 大小完全一致（连重命名 + 移动都能精准识别）
+  if (hash) {
+    const byHash = missingRows.find((r) => r.file_size === size && r.file_hash === hash)
+    if (byHash) return byHash
+  }
+  // 2) 兼容老记录（尚未写入 file_hash）：按文件名 + 大小精确匹配
+  const baseLower = basename(filePath).toLowerCase()
+  const byNameAndSize = missingRows.find(
+    (r) => !r.file_hash && r.file_size === size && basename(r.file_path).toLowerCase() === baseLower
+  )
+  return byNameAndSize ?? null
+}
+
+function ingestDiscoveredFiles(files: string[]): {
+  imported: number
+  moved: number
+  skipped: number
+  insertedIds: number[]
+} {
+  const allRows = listLocalVideoRows()
+  const existingPathSet = new Set(allRows.map((r) => r.file_path.toLowerCase()))
+  const missingRows = allRows.filter((r) => !existsSync(r.file_path))
+
+  let imported = 0
+  let moved = 0
+  let skipped = 0
+  const insertedIds: number[] = []
+
+  for (const filePath of files) {
+    const abs = resolve(filePath)
+    if (existingPathSet.has(abs.toLowerCase()) || getLocalVideoRowByPath(abs)) {
+      skipped++
+      continue
+    }
+
+    let size = 0
+    try {
+      size = statSync(abs).size
+    } catch {
+      size = 0
+    }
+    const hash = computeFileFingerprint(abs, size)
+    const title = parse(abs).name || basename(abs)
+    const folder = dirname(abs)
+
+    const match = findRelocationMatch(abs, size, hash, missingRows)
+    if (match) {
+      relocateLocalVideo(match.id, {
+        file_path: abs,
+        title,
+        folder,
+        file_size: size,
+        file_hash: hash
+      })
+      const idx = missingRows.indexOf(match)
+      if (idx >= 0) missingRows.splice(idx, 1)
+      existingPathSet.add(abs.toLowerCase())
+      if (!match.cover_path || !existsSync(match.cover_path)) {
+        insertedIds.push(match.id)
+      }
+      moved++
+      continue
+    }
+
+    const row = insertLocalVideo({
+      file_path: abs,
+      title,
+      folder,
+      file_size: size,
+      file_hash: hash
+    })
+    existingPathSet.add(abs.toLowerCase())
+    insertedIds.push(row.id)
+    imported++
+  }
+
+  return { imported, moved, skipped, insertedIds }
+}
+
 export function listLocalVideos(): LocalVideoItem[] {
   return listLocalVideoRows().map(toLocalVideoItem)
 }
 
 export async function importLocalVideoPaths(rawPaths: string[]): Promise<LocalVideoImportResult> {
-  const files = collectVideoFilesFromPaths(rawPaths)
-  let imported = 0
-  let skipped = 0
-  const insertedIds: number[] = []
-
-  for (const filePath of files) {
-    if (getLocalVideoRowByPath(filePath)) {
-      skipped++
-      continue
-    }
-    let size = 0
+  const importedDirs: string[] = []
+  for (const p of rawPaths) {
+    if (!p || !p.trim()) continue
+    const abs = resolve(p.trim())
     try {
-      size = statSync(filePath).size
+      if (existsSync(abs) && statSync(abs).isDirectory()) importedDirs.push(abs)
     } catch {
-      size = 0
+      /* ignore */
     }
-    const title = parse(filePath).name || basename(filePath)
-    const folder = dirname(filePath)
-    const row = insertLocalVideo({
-      file_path: filePath,
-      title,
-      folder,
-      file_size: size
-    })
-    insertedIds.push(row.id)
-    imported++
   }
+  rememberRoots(importedDirs)
+
+  const files = collectVideoFilesFromPaths(rawPaths)
+  const { imported, moved, skipped, insertedIds } = ingestDiscoveredFiles(files)
 
   // 立即入库返回，封面与时长放到后台逐个串行生成，大文件绝不卡住导入
   if (insertedIds.length > 0) {
     enqueueMetaExtraction(insertedIds)
   }
 
-  return { imported, skipped, total: files.length }
+  return { imported, moved, skipped, total: files.length }
+}
+
+export async function syncLocalVideoFolders(): Promise<LocalVideoSyncResult> {
+  const rows = listLocalVideoRows()
+  const existingDirs = rows.map((r) => r.folder).filter((d) => d && existsSync(d))
+  const savedDirs = getSavedRoots().filter((d) => existsSync(d))
+  const scanRoots = compactRoots([...savedDirs, ...existingDirs])
+
+  const files = scanRoots.length > 0 ? collectVideoFilesFromPaths(scanRoots) : []
+  const { imported: added, moved, insertedIds } = ingestDiscoveredFiles(files)
+
+  if (insertedIds.length > 0) {
+    enqueueMetaExtraction(insertedIds)
+  }
+
+  // 统计同步后仍然缺失原文件的记录数（不静默删除，防止外置硬盘未挂载时丢数据）
+  const afterRows = listLocalVideoRows()
+  const missing = afterRows.filter((r) => !existsSync(r.file_path)).length
+
+  // 为老记录后台补齐 file_hash，下次移动/重命名即可精准无损识别
+  const needMeta = afterRows
+    .filter((r) => existsSync(r.file_path) && (!r.file_hash || !r.cover_path))
+    .map((r) => r.id)
+  if (needMeta.length > 0) {
+    enqueueMetaExtraction(needMeta)
+  }
+
+  return { scannedRoots: scanRoots.length, moved, added, missing }
+}
+
+function uniqueDestPath(targetDir: string, originalFilePath: string): string {
+  const parsed = parse(originalFilePath)
+  let candidate = join(targetDir, parsed.base)
+  let counter = 1
+  while (existsSync(candidate)) {
+    candidate = join(targetDir, `${parsed.name} (${counter})${parsed.ext}`)
+    counter++
+  }
+  return candidate
+}
+
+async function moveFileSafe(src: string, dest: string): Promise<void> {
+  try {
+    await rename(src, dest)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'EXDEV') {
+      // 跨盘符移动（如 C: → E:）：先复制再删源
+      await copyFile(src, dest)
+      await unlink(src)
+      return
+    }
+    throw error
+  }
+}
+
+export async function moveLocalVideosToFolder(
+  ids: number[],
+  explicitTargetDir?: string
+): Promise<LocalVideoMoveResult> {
+  let targetDir = explicitTargetDir?.trim() ? resolve(explicitTargetDir.trim()) : ''
+  if (!targetDir) {
+    const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+    const options: Electron.OpenDialogOptions = {
+      title: '选择目标文件夹',
+      properties: ['openDirectory', 'createDirectory']
+    }
+    const res = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+    if (res.canceled || res.filePaths.length === 0) {
+      return { canceled: true, moved: 0, skipped: 0, failed: 0, targetDir: '' }
+    }
+    targetDir = resolve(res.filePaths[0])
+  }
+
+  if (!existsSync(targetDir)) mkdirSync(targetDir, { recursive: true })
+  rememberRoots([targetDir])
+
+  let moved = 0
+  let skipped = 0
+  let failed = 0
+
+  for (const id of ids) {
+    const row = getLocalVideoRowById(id)
+    if (!row) {
+      skipped++
+      continue
+    }
+    if (!existsSync(row.file_path)) {
+      failed++
+      continue
+    }
+    if (resolve(dirname(row.file_path)).toLowerCase() === targetDir.toLowerCase()) {
+      skipped++
+      continue
+    }
+
+    const destPath = uniqueDestPath(targetDir, row.file_path)
+    try {
+      await moveFileSafe(row.file_path, destPath)
+      const size = row.file_size > 0 ? row.file_size : statSync(destPath).size
+      const hash = row.file_hash || computeFileFingerprint(destPath, size)
+      relocateLocalVideo(row.id, {
+        file_path: destPath,
+        title: parse(destPath).name || basename(destPath),
+        folder: targetDir,
+        file_size: size,
+        file_hash: hash
+      })
+      moved++
+    } catch (error) {
+      console.error(`[LocalVideos] 移动文件失败 ${row.file_path} -> ${destPath}:`, error)
+      failed++
+    }
+  }
+
+  return { canceled: false, moved, skipped, failed, targetDir }
 }
 
 export async function pickAndImportLocalFiles(): Promise<LocalVideoImportResult> {
@@ -343,7 +625,7 @@ export async function pickAndImportLocalFiles(): Promise<LocalVideoImportResult>
   }
   const res = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
   if (res.canceled || res.filePaths.length === 0) {
-    return { imported: 0, skipped: 0, total: 0 }
+    return { imported: 0, moved: 0, skipped: 0, total: 0 }
   }
   return importLocalVideoPaths(res.filePaths)
 }
@@ -356,7 +638,7 @@ export async function pickAndImportLocalFolder(): Promise<LocalVideoImportResult
   }
   const res = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
   if (res.canceled || res.filePaths.length === 0) {
-    return { imported: 0, skipped: 0, total: 0 }
+    return { imported: 0, moved: 0, skipped: 0, total: 0 }
   }
   return importLocalVideoPaths(res.filePaths)
 }
@@ -412,9 +694,9 @@ export function stopLocalVideoAnalysis(): void {
 
 export function initLocalVideosService(): void {
   resetStaleLocalVideoAnalysis()
-  // 上次中途退出时还没来得及生成封面的条目，启动后在后台逐个补齐
+  // 上次中途退出时还没来得及生成封面或指纹的条目，启动后在后台逐个补齐
   const missing = listLocalVideoRows()
-    .filter((row) => !row.cover_path && existsSync(row.file_path))
+    .filter((row) => existsSync(row.file_path) && (!row.cover_path || !row.file_hash))
     .map((row) => row.id)
   if (missing.length > 0) {
     enqueueMetaExtraction(missing)

@@ -13,6 +13,9 @@ export interface LocalVideoItem {
   /** 供 local://file/ 协议直接加载的封面 URL 路径 */
   cover_url_path: string
   file_size: number
+  file_hash: string
+  /** 磁盘上原文件当前是否已丢失/不可访问 */
+  file_missing: boolean
   duration: number
   width: number
   height: number
@@ -35,8 +38,24 @@ export interface LocalVideoItem {
 
 export interface LocalVideoImportResult {
   imported: number
+  moved: number
   skipped: number
   total: number
+}
+
+export interface LocalVideoSyncResult {
+  scannedRoots: number
+  moved: number
+  added: number
+  missing: number
+}
+
+export interface LocalVideoMoveResult {
+  canceled: boolean
+  moved: number
+  skipped: number
+  failed: number
+  targetDir: string
 }
 
 export interface LocalVideoProgressEvent {

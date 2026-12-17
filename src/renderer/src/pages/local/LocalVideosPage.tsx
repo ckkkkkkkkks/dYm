@@ -9,6 +9,7 @@ import {
   CircleAlert,
   FileVideo,
   Folder,
+  FolderInput,
   FolderOpen,
   FolderPlus,
   LayoutGrid,
@@ -16,6 +17,7 @@ import {
   Maximize,
   Pause,
   Play,
+  RefreshCw,
   Repeat,
   RotateCw,
   Search,
@@ -31,6 +33,13 @@ import {
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger
+} from '@/components/ui/context-menu'
 import {
   Dialog,
   DialogContent,
@@ -84,6 +93,8 @@ export default function LocalVideosPage(): React.JSX.Element {
   const [videos, setVideos] = useState<LocalVideoItem[]>([])
   const [loading, setLoading] = useState(true)
   const [importing, setImporting] = useState(false)
+  const [syncing, setSyncing] = useState(false)
+  const [moving, setMoving] = useState(false)
   const [dragOver, setDragOver] = useState(false)
   const [search, setSearch] = useState('')
   const [ratingFilter, setRatingFilter] = useState<RatingFilter>('all')
@@ -283,6 +294,7 @@ export default function LocalVideosPage(): React.JSX.Element {
         .map((v) => v.id),
     [videos]
   )
+  const missingIds = useMemo(() => videos.filter((v) => v.file_missing).map((v) => v.id), [videos])
 
   const activeVideo = useMemo(
     () => (activeVideoId !== null ? (videos.find((v) => v.id === activeVideoId) ?? null) : null),
@@ -374,16 +386,24 @@ export default function LocalVideosPage(): React.JSX.Element {
     }
   }, [])
 
+  const formatImportToast = (res: {
+    imported: number
+    moved: number
+    skipped: number
+  }): string => {
+    const parts: string[] = []
+    if (res.imported > 0) parts.push(`新增 ${res.imported} 个`)
+    if (res.moved > 0) parts.push(`无损迁移 ${res.moved} 个`)
+    if (res.skipped > 0) parts.push(`跳过已存在 ${res.skipped} 个`)
+    return parts.length > 0 ? `处理完成：${parts.join('，')}` : '没有新增或迁移的视频'
+  }
+
   const handleImportFiles = async (): Promise<void> => {
     setImporting(true)
     try {
       const res = await window.api.localVideos.pickFiles()
       if (res.total > 0) {
-        toast.success(
-          res.skipped > 0
-            ? `导入 ${res.imported} 个视频（跳过已存在 ${res.skipped} 个）`
-            : `已导入 ${res.imported} 个视频`
-        )
+        toast.success(formatImportToast(res))
         await loadVideos(true)
       }
     } catch (error) {
@@ -398,11 +418,7 @@ export default function LocalVideosPage(): React.JSX.Element {
     try {
       const res = await window.api.localVideos.pickFolder()
       if (res.total > 0) {
-        toast.success(
-          res.skipped > 0
-            ? `从文件夹导入 ${res.imported} 个视频（跳过已存在 ${res.skipped} 个）`
-            : `已从文件夹导入 ${res.imported} 个视频`
-        )
+        toast.success(formatImportToast(res))
         await loadVideos(true)
       } else if (res.total === 0) {
         toast.info('该文件夹下没有发现支持的视频文件')
@@ -411,6 +427,52 @@ export default function LocalVideosPage(): React.JSX.Element {
       toast.error(`导入文件夹失败：${(error as Error).message}`)
     } finally {
       setImporting(false)
+    }
+  }
+
+  const handleSyncFolders = async (): Promise<void> => {
+    if (syncing) return
+    setSyncing(true)
+    try {
+      const res = await window.api.localVideos.syncFolders()
+      await loadVideos(true)
+      const parts: string[] = []
+      if (res.moved > 0) parts.push(`自动迁移 ${res.moved} 个`)
+      if (res.added > 0) parts.push(`新增 ${res.added} 个`)
+      if (res.missing > 0) parts.push(`失效 ${res.missing} 个`)
+      if (parts.length > 0) {
+        toast.success(`目录同步完成：${parts.join('，')}`)
+      } else {
+        toast.success(`目录已是最新（已扫描 ${res.scannedRoots} 个目录）`)
+      }
+    } catch (error) {
+      toast.error(`同步目录失败：${(error as Error).message}`)
+    } finally {
+      setSyncing(false)
+    }
+  }
+
+  const handleMoveIds = async (ids: number[], targetDir?: string): Promise<void> => {
+    if (ids.length === 0 || moving) return
+    setMoving(true)
+    try {
+      const res = await window.api.localVideos.moveToFolder(ids, targetDir)
+      if (res.canceled) return
+      await loadVideos(true)
+      setSelectedIds(new Set())
+      const parts: string[] = []
+      if (res.moved > 0) parts.push(`已移动 ${res.moved} 个`)
+      if (res.skipped > 0) parts.push(`跳过 ${res.skipped} 个`)
+      if (res.failed > 0) parts.push(`失败 ${res.failed} 个`)
+      if (res.failed > 0 && res.moved === 0) {
+        toast.error(`移动失败（${res.failed} 个文件无法移动）`)
+      } else {
+        toast.success(`${parts.join('，')} → ${folderBasename(res.targetDir) || res.targetDir}`)
+      }
+    } catch (error) {
+      toast.error(`移动失败：${(error as Error).message}`)
+    } finally {
+      setMoving(false)
     }
   }
 
@@ -435,12 +497,8 @@ export default function LocalVideosPage(): React.JSX.Element {
     setImporting(true)
     try {
       const res = await window.api.localVideos.importPaths(paths)
-      if (res.imported > 0 || res.skipped > 0) {
-        toast.success(
-          res.skipped > 0
-            ? `导入 ${res.imported} 个视频（跳过已存在 ${res.skipped} 个）`
-            : `已导入 ${res.imported} 个视频`
-        )
+      if (res.imported > 0 || res.moved > 0 || res.skipped > 0) {
+        toast.success(formatImportToast(res))
         await loadVideos(true)
       } else {
         toast.info('拖入的内容中没有发现支持的视频文件')
@@ -643,6 +701,17 @@ export default function LocalVideosPage(): React.JSX.Element {
               <FolderPlus size={13} />
               导入文件夹
             </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={syncing || videos.length === 0}
+              onClick={() => void handleSyncFolders()}
+              className="h-8 gap-1.5 border-[var(--border)] text-xs"
+              title="重新扫描已导入目录：自动识别移动的视频并保留评级/AI分析，补入新视频"
+            >
+              <RefreshCw size={13} className={syncing ? 'animate-spin' : ''} />
+              {syncing ? '同步中…' : '同步目录'}
+            </Button>
             {analyzingCount > 0 ? (
               <Button
                 variant="destructive"
@@ -739,6 +808,18 @@ export default function LocalVideosPage(): React.JSX.Element {
           </div>
 
           <div className="flex-1" />
+
+          {missingIds.length > 0 && (
+            <button
+              type="button"
+              onClick={() => openRemoveDialog(missingIds)}
+              className="flex h-8 items-center gap-1.5 rounded-[7px] border border-[#FF9500]/40 bg-[#FF9500]/10 px-2.5 text-xs font-medium text-[#C96B00] hover:bg-[#FF9500]/20"
+              title="这些记录在磁盘上找不到原文件；如果是移动了文件夹，请先点「同步目录」自动无损迁移"
+            >
+              <CircleAlert size={13} />
+              清理失效 ({missingIds.length})
+            </button>
+          )}
 
           {folderTree.roots.length > 0 && (
             <div className="flex items-center gap-1.5">
@@ -976,6 +1057,16 @@ export default function LocalVideosPage(): React.JSX.Element {
                           multiSelectMode={selectedIds.size > 0}
                           stageText={stageMap[video.id]}
                           onClick={handleCardClick}
+                          onPlay={(id) => setActiveVideoId(id)}
+                          onRate={(id, rating) => void handleRateSingle(id, rating)}
+                          onAnalyze={(id) => void handleAnalyzeIds([id])}
+                          onMove={(id) => void handleMoveIds([id])}
+                          onOpenFolder={(id) =>
+                            void window.api.localVideos
+                              .openFolder(id)
+                              .catch((e) => toast.error((e as Error).message))
+                          }
+                          onRemove={(id) => openRemoveDialog([id])}
                         />
                       ))}
                     </div>
@@ -1004,6 +1095,16 @@ export default function LocalVideosPage(): React.JSX.Element {
                     multiSelectMode={selectedIds.size > 0}
                     stageText={stageMap[video.id]}
                     onClick={handleCardClick}
+                    onPlay={(id) => setActiveVideoId(id)}
+                    onRate={(id, rating) => void handleRateSingle(id, rating)}
+                    onAnalyze={(id) => void handleAnalyzeIds([id])}
+                    onMove={(id) => void handleMoveIds([id])}
+                    onOpenFolder={(id) =>
+                      void window.api.localVideos
+                        .openFolder(id)
+                        .catch((e) => toast.error((e as Error).message))
+                    }
+                    onRemove={(id) => openRemoveDialog([id])}
                   />
                 ))}
               </div>
@@ -1078,6 +1179,16 @@ export default function LocalVideosPage(): React.JSX.Element {
             <Button
               variant="outline"
               size="sm"
+              disabled={moving}
+              onClick={() => void handleMoveIds(Array.from(selectedIds))}
+              className="h-7 gap-1 border-[var(--border)] bg-white px-2.5 text-xs text-[var(--text-primary)] hover:bg-[var(--surface-muted)]"
+            >
+              <FolderInput size={12} />
+              {moving ? '移动中…' : '移动到文件夹'}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
               onClick={() => openRemoveDialog(Array.from(selectedIds))}
               className="h-7 gap-1 border-[#FF3B30]/40 px-2.5 text-xs text-[#FF3B30] hover:bg-[#FF3B30]/10"
             >
@@ -1104,6 +1215,7 @@ export default function LocalVideosPage(): React.JSX.Element {
               .openFolder(activeVideo.id)
               .catch((e) => toast.error((e as Error).message))
           }
+          onMove={() => void handleMoveIds([activeVideo.id])}
           onRequestRemove={() => openRemoveDialog([activeVideo.id])}
         />
       )}
@@ -1363,13 +1475,25 @@ function LocalVideoCard({
   isSelected,
   multiSelectMode,
   stageText,
-  onClick
+  onClick,
+  onPlay,
+  onRate,
+  onAnalyze,
+  onMove,
+  onOpenFolder,
+  onRemove
 }: {
   video: LocalVideoItem
   isSelected: boolean
   multiSelectMode: boolean
   stageText?: string
   onClick: (video: LocalVideoItem, event: React.MouseEvent) => void
+  onPlay: (id: number) => void
+  onRate: (id: number, rating: ManualRating) => void
+  onAnalyze: (id: number) => void
+  onMove: (id: number) => void
+  onOpenFolder: (id: number) => void
+  onRemove: (id: number) => void
 }): React.JSX.Element {
   const isAnalyzing = video.analysis_status === 'analyzing'
   const level = video.analysis_content_level
@@ -1383,98 +1507,154 @@ function LocalVideoCard({
           : 'bg-[var(--surface-muted)] text-[var(--text-secondary)]'
 
   return (
-    <button
-      type="button"
-      data-local-video-id={video.id}
-      onClick={(e) => onClick(video, e)}
-      className={`group flex min-w-0 flex-col gap-2 rounded-xl border bg-[var(--surface)] p-2 text-left transition ${
-        isSelected
-          ? 'border-[#0A84FF] ring-2 ring-[#0A84FF]/30 bg-[#F0F7FF]/60'
-          : 'border-[var(--border)] hover:border-[#0A84FF]/40 hover:shadow-sm'
-      }`}
-    >
-      <div className="relative aspect-video overflow-hidden rounded-lg bg-[#1D1D1F]">
-        {video.cover_url_path ? (
-          <img
-            src={toMediaSrc(video.cover_url_path)}
-            alt=""
-            loading="lazy"
-            draggable={false}
-            className="h-full w-full object-cover select-none"
-          />
-        ) : (
-          <div className="grid h-full place-items-center text-white/40">
-            <Video size={28} />
-          </div>
-        )}
-        <div className="absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/65 to-transparent" />
-        {video.duration > 0 && (
-          <span className="absolute bottom-1.5 right-1.5 rounded bg-black/55 px-1.5 py-0.5 font-mono text-[10px] font-medium text-white">
-            {fmtTime(video.duration)}
-          </span>
-        )}
-        {isAnalyzing && (
-          <span className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-[#0A84FF]/90 px-1.5 py-0.5 text-[10px] font-medium text-white">
-            <Loader2 size={10} className="animate-spin" />
-            {stageText || '分析中'}
-          </span>
-        )}
-        {video.analysis_status === 'failed' && (
-          <span className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-[#FF3B30]/90 px-1.5 py-0.5 text-[10px] font-medium text-white">
-            <CircleAlert size={10} />
-            分析失败
-          </span>
-        )}
-        {isSelected ? (
-          <span className="absolute right-1.5 top-1.5 grid h-5 w-5 place-items-center rounded-full bg-[#0A84FF] text-white shadow">
-            <Check size={12} strokeWidth={2.5} />
-          </span>
-        ) : multiSelectMode ? (
-          <span className="absolute right-1.5 top-1.5 h-5 w-5 rounded-full border-2 border-white/85 bg-black/25" />
-        ) : (
-          <span className="absolute inset-0 grid place-items-center bg-black/0 text-white opacity-0 transition group-hover:bg-black/25 group-hover:opacity-100">
-            <span className="grid h-10 w-10 place-items-center rounded-full bg-white/90 text-[#1D1D1F]">
-              <Play size={18} className="ml-0.5" />
-            </span>
-          </span>
-        )}
-      </div>
-
-      <div className="flex min-w-0 flex-col gap-1 px-0.5">
-        <p className="truncate text-xs font-medium text-[var(--text-primary)]" title={video.title}>
-          {video.title}
-        </p>
-        <div className="flex items-center gap-1">
-          <span
-            className="min-w-0 flex-1 truncate text-[11px] text-[var(--text-tertiary)]"
-            title={video.folder}
-          >
-            {folderBasename(video.folder) || '本地文件'}
-          </span>
-          <RatingBadge rating={video.rating} size="xs" />
-          {levelPill && (
-            <span
-              className={`rounded px-1 text-[10px] font-semibold ${levelPill}`}
-              title="AI 内容评分"
-            >
-              ★ {level}
-            </span>
-          )}
-        </div>
-        {video.analysis_tags.length > 0 && (
-          <div className="flex gap-1 overflow-hidden">
-            {video.analysis_tags.slice(0, 3).map((tag) => (
-              <span
-                key={tag}
-                className="max-w-full truncate rounded bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]"
-              >
-                {tag}
+    <ContextMenu>
+      <ContextMenuTrigger asChild>
+        <button
+          type="button"
+          data-local-video-id={video.id}
+          onClick={(e) => onClick(video, e)}
+          className={`group flex min-w-0 flex-col gap-2 rounded-xl border bg-[var(--surface)] p-2 text-left transition ${
+            isSelected
+              ? 'border-[#0A84FF] ring-2 ring-[#0A84FF]/30 bg-[#F0F7FF]/60'
+              : 'border-[var(--border)] hover:border-[#0A84FF]/40 hover:shadow-sm'
+          }`}
+        >
+          <div className="relative aspect-video overflow-hidden rounded-lg bg-[#1D1D1F]">
+            {video.cover_url_path ? (
+              <img
+                src={toMediaSrc(video.cover_url_path)}
+                alt=""
+                loading="lazy"
+                draggable={false}
+                className="h-full w-full object-cover select-none"
+              />
+            ) : (
+              <div className="grid h-full place-items-center text-white/40">
+                <Video size={28} />
+              </div>
+            )}
+            <div className="absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/65 to-transparent" />
+            {video.duration > 0 && (
+              <span className="absolute bottom-1.5 right-1.5 rounded bg-black/55 px-1.5 py-0.5 font-mono text-[10px] font-medium text-white">
+                {fmtTime(video.duration)}
               </span>
-            ))}
+            )}
+            {video.file_missing ? (
+              <span className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-[#FF9500]/95 px-1.5 py-0.5 text-[10px] font-medium text-white">
+                <CircleAlert size={10} />
+                文件已丢失
+              </span>
+            ) : isAnalyzing ? (
+              <span className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-[#0A84FF]/90 px-1.5 py-0.5 text-[10px] font-medium text-white">
+                <Loader2 size={10} className="animate-spin" />
+                {stageText || '分析中'}
+              </span>
+            ) : video.analysis_status === 'failed' ? (
+              <span className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-[#FF3B30]/90 px-1.5 py-0.5 text-[10px] font-medium text-white">
+                <CircleAlert size={10} />
+                分析失败
+              </span>
+            ) : null}
+            {isSelected ? (
+              <span className="absolute right-1.5 top-1.5 grid h-5 w-5 place-items-center rounded-full bg-[#0A84FF] text-white shadow">
+                <Check size={12} strokeWidth={2.5} />
+              </span>
+            ) : multiSelectMode ? (
+              <span className="absolute right-1.5 top-1.5 h-5 w-5 rounded-full border-2 border-white/85 bg-black/25" />
+            ) : (
+              <span className="absolute inset-0 grid place-items-center bg-black/0 text-white opacity-0 transition group-hover:bg-black/25 group-hover:opacity-100">
+                <span className="grid h-10 w-10 place-items-center rounded-full bg-white/90 text-[#1D1D1F]">
+                  <Play size={18} className="ml-0.5" />
+                </span>
+              </span>
+            )}
           </div>
-        )}
-      </div>
-    </button>
+
+          <div className="flex min-w-0 flex-col gap-1 px-0.5">
+            <p className="truncate text-xs font-medium text-[var(--text-primary)]" title={video.title}>
+              {video.title}
+            </p>
+            <div className="flex items-center gap-1">
+              <span
+                className="min-w-0 flex-1 truncate text-[11px] text-[var(--text-tertiary)]"
+                title={video.folder}
+              >
+                {folderBasename(video.folder) || '本地文件'}
+              </span>
+              <RatingBadge rating={video.rating} size="xs" />
+              {levelPill && (
+                <span
+                  className={`rounded px-1 text-[10px] font-semibold ${levelPill}`}
+                  title="AI 内容评分"
+                >
+                  ★ {level}
+                </span>
+              )}
+            </div>
+            {video.analysis_tags.length > 0 && (
+              <div className="flex gap-1 overflow-hidden">
+                {video.analysis_tags.slice(0, 3).map((tag) => (
+                  <span
+                    key={tag}
+                    className="max-w-full truncate rounded bg-[var(--surface-muted)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]"
+                  >
+                    {tag}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        </button>
+      </ContextMenuTrigger>
+      <ContextMenuContent className="w-56 rounded-[10px] border-[var(--border)] bg-[var(--surface)] p-1.5 shadow-lg">
+        <ContextMenuItem
+          onClick={() => onPlay(video.id)}
+          className="h-7 rounded-[6px] px-2 text-xs text-[var(--text-primary)] focus:bg-[var(--accent)] focus:text-white"
+        >
+          <Play size={13} className="mr-2" />
+          播放
+        </ContextMenuItem>
+        <ContextMenuItem
+          onClick={() => onAnalyze(video.id)}
+          className="h-7 rounded-[6px] px-2 text-xs text-[var(--text-primary)] focus:bg-[var(--surface-muted)]"
+        >
+          <Sparkles size={13} className="mr-2" />
+          {video.analysis_status === 'done' ? '重新 AI 分析' : 'AI 分析'}
+        </ContextMenuItem>
+        <ContextMenuSeparator className="bg-[var(--border)]" />
+        <div className="px-2 py-1.5" onClick={(e) => e.stopPropagation()}>
+          <p className="mb-1 text-[11px] text-[var(--text-tertiary)]">手动评级</p>
+          <RatingPicker
+            value={normalizeRating(video.rating)}
+            onChange={(rating) => onRate(video.id, rating)}
+          />
+        </div>
+        <ContextMenuSeparator className="bg-[var(--border)]" />
+        <ContextMenuItem
+          disabled={video.file_missing}
+          onClick={() => onMove(video.id)}
+          className="h-7 rounded-[6px] px-2 text-xs text-[var(--text-primary)] focus:bg-[var(--surface-muted)]"
+        >
+          <FolderInput size={13} className="mr-2" />
+          移动到文件夹…
+        </ContextMenuItem>
+        <ContextMenuItem
+          onClick={() => onOpenFolder(video.id)}
+          className="h-7 rounded-[6px] px-2 text-xs text-[var(--text-primary)] focus:bg-[var(--surface-muted)]"
+        >
+          <FolderOpen size={13} className="mr-2" />
+          在文件管理器中定位
+        </ContextMenuItem>
+        <ContextMenuSeparator className="bg-[var(--border)]" />
+        <ContextMenuItem
+          onClick={() => onRemove(video.id)}
+          className="h-7 rounded-[6px] px-2 text-xs text-[#FF3B30] focus:bg-[#FF3B30]/10 focus:text-[#FF3B30]"
+        >
+          <Trash2 size={13} className="mr-2" />
+          移出列表
+        </ContextMenuItem>
+      </ContextMenuContent>
+    </ContextMenu>
   )
 }
 
@@ -1488,6 +1668,7 @@ function LocalVideoPlayerModal({
   onAnalyze,
   onStopAnalysis,
   onOpenFolder,
+  onMove,
   onRequestRemove
 }: {
   video: LocalVideoItem
@@ -1499,6 +1680,7 @@ function LocalVideoPlayerModal({
   onAnalyze: () => void
   onStopAnalysis: () => void
   onOpenFolder: () => void
+  onMove: () => void
   onRequestRemove: () => void
 }): React.JSX.Element {
   const videoRef = useRef<HTMLVideoElement | null>(null)
@@ -1865,7 +2047,7 @@ function LocalVideoPlayerModal({
             </div>
 
             {/* 操作栏 */}
-            <div className="grid grid-cols-3 gap-1.5">
+            <div className="grid grid-cols-2 gap-1.5">
               {isAnalyzing ? (
                 <button
                   type="button"
@@ -1894,6 +2076,15 @@ function LocalVideoPlayerModal({
                   )}
                 </button>
               )}
+              <button
+                type="button"
+                disabled={video.file_missing}
+                onClick={onMove}
+                className="flex h-8 items-center justify-center gap-1 rounded-[6px] border border-[var(--border)] bg-white text-xs text-[var(--text-primary)] hover:bg-[var(--surface-muted)] disabled:opacity-40"
+              >
+                <FolderInput size={12} />
+                移动到文件夹
+              </button>
               <button
                 type="button"
                 onClick={onOpenFolder}

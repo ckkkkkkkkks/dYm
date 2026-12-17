@@ -10,6 +10,7 @@ export interface DbLocalVideoRow {
   folder: string
   cover_path: string
   file_size: number
+  file_hash: string
   duration: number
   width: number
   height: number
@@ -36,6 +37,7 @@ export interface CreateLocalVideoInput {
   folder: string
   cover_path?: string
   file_size?: number
+  file_hash?: string
   duration?: number
   width?: number
   height?: number
@@ -78,8 +80,8 @@ export function insertLocalVideo(input: CreateLocalVideoInput): DbLocalVideoRow 
   const db = getDatabase()
   const info = db
     .prepare(
-      `INSERT INTO local_videos (file_path, title, folder, cover_path, file_size, duration, width, height)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO local_videos (file_path, title, folder, cover_path, file_size, file_hash, duration, width, height)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       input.file_path,
@@ -87,6 +89,7 @@ export function insertLocalVideo(input: CreateLocalVideoInput): DbLocalVideoRow 
       input.folder,
       input.cover_path || '',
       input.file_size || 0,
+      input.file_hash || '',
       input.duration || 0,
       input.width || 0,
       input.height || 0
@@ -94,9 +97,44 @@ export function insertLocalVideo(input: CreateLocalVideoInput): DbLocalVideoRow 
   return getLocalVideoRowById(Number(info.lastInsertRowid))!
 }
 
+export function relocateLocalVideo(
+  id: number,
+  next: { file_path: string; title: string; folder: string; file_size?: number; file_hash?: string }
+): DbLocalVideoRow | undefined {
+  getDatabase()
+    .prepare(
+      `UPDATE local_videos
+       SET file_path = ?,
+           title = ?,
+           folder = ?,
+           file_size = CASE WHEN ? > 0 THEN ? ELSE file_size END,
+           file_hash = CASE WHEN ? != '' THEN ? ELSE file_hash END,
+           updated_at = strftime('%s', 'now')
+       WHERE id = ?`
+    )
+    .run(
+      next.file_path,
+      next.title,
+      next.folder,
+      next.file_size ?? 0,
+      next.file_size ?? 0,
+      next.file_hash ?? '',
+      next.file_hash ?? '',
+      id
+    )
+  return getLocalVideoRowById(id)
+}
+
 export function updateLocalVideoMeta(
   id: number,
-  patch: { cover_path?: string; duration?: number; width?: number; height?: number; file_size?: number }
+  patch: {
+    cover_path?: string
+    duration?: number
+    width?: number
+    height?: number
+    file_size?: number
+    file_hash?: string
+  }
 ): void {
   const fields: string[] = []
   const values: unknown[] = []
@@ -119,6 +157,10 @@ export function updateLocalVideoMeta(
   if (patch.file_size !== undefined) {
     fields.push('file_size = ?')
     values.push(patch.file_size)
+  }
+  if (patch.file_hash !== undefined) {
+    fields.push('file_hash = ?')
+    values.push(patch.file_hash)
   }
   if (!fields.length) return
   fields.push("updated_at = strftime('%s', 'now')")

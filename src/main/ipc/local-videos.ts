@@ -6,12 +6,14 @@ import {
   importLocalVideoPaths,
   initLocalVideosService,
   listLocalVideos,
+  moveLocalVideosToFolder,
   openLocalVideoInFolder,
   pickAndImportLocalFiles,
   pickAndImportLocalFolder,
   rateLocalVideo,
   removeLocalVideos,
-  stopLocalVideoAnalysis
+  stopLocalVideoAnalysis,
+  syncLocalVideoFolders
 } from '../services/local-videos'
 
 export function registerLocalVideosIpc(): void {
@@ -22,6 +24,10 @@ export function registerLocalVideosIpc(): void {
   ipcMain.handle('localVideos:pickFolder', () => pickAndImportLocalFolder())
   ipcMain.handle('localVideos:importPaths', (_event, paths: string[]) =>
     importLocalVideoPaths(Array.isArray(paths) ? paths : [])
+  )
+  ipcMain.handle('localVideos:syncFolders', () => syncLocalVideoFolders())
+  ipcMain.handle('localVideos:moveToFolder', (_event, ids: number[], targetDir?: string) =>
+    moveLocalVideosToFolder(Array.isArray(ids) ? ids : [], targetDir)
   )
   ipcMain.handle('localVideos:remove', (_event, ids: number[], deleteDiskFiles?: boolean) =>
     removeLocalVideos(Array.isArray(ids) ? ids : [], Boolean(deleteDiskFiles))
