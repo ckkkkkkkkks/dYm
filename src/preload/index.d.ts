@@ -22,6 +22,7 @@ import type {
   LocalVideoItem,
   LocalVideoMoveResult,
   LocalVideoProgressEvent,
+  LocalVideoRenameFolderResult,
   LocalVideoSyncResult
 } from '../shared/local-videos'
 import type { RatingFilter } from '../shared/rating'
@@ -914,6 +915,8 @@ declare global {
     importPaths: (paths: string[]) => Promise<LocalVideoImportResult>
     syncFolders: () => Promise<LocalVideoSyncResult>
     moveToFolder: (ids: number[], targetDir?: string) => Promise<LocalVideoMoveResult>
+    renameVideo: (id: number, newTitle: string) => Promise<LocalVideoItem>
+    renameFolder: (folderPath: string, newName: string) => Promise<LocalVideoRenameFolderResult>
     remove: (ids: number[], deleteDiskFiles?: boolean) => Promise<number>
     setRating: (id: number, rating: string) => Promise<LocalVideoItem | undefined>
     batchSetRating: (ids: number[], rating: string) => Promise<number>

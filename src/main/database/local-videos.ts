@@ -266,3 +266,44 @@ export function deleteLocalVideoRows(ids: number[]): DbLocalVideoRow[] {
   db.prepare(`DELETE FROM local_videos WHERE id IN (${placeholders})`).run(...ids)
   return rows
 }
+
+/** 文件夹重命名后，把该目录及其所有子目录下记录的 folder 和 file_path 原子批量替换成新前缀 */
+export function renameLocalFolderRows(oldPath: string, newPath: string, sepChar: string): number {
+  const db = getDatabase()
+  const rows = listLocalVideoRows()
+  const oldLower = oldPath.toLowerCase()
+  const prefixLower = oldLower + sepChar.toLowerCase()
+
+  const affected = rows.filter((row) => {
+    const folderLower = row.folder.toLowerCase()
+    return folderLower === oldLower || folderLower.startsWith(prefixLower)
+  })
+  if (affected.length === 0) return 0
+
+  const updateStmt = db.prepare(
+    `UPDATE local_videos
+     SET file_path = ?, folder = ?, updated_at = strftime('%s', 'now')
+     WHERE id = ?`
+  )
+  const deleteStmt = db.prepare('DELETE FROM local_videos WHERE id = ?')
+  const findByPathStmt = db.prepare('SELECT id FROM local_videos WHERE file_path = ?')
+
+  const affectedIds = new Set(affected.map((r) => r.id))
+
+  const run = db.transaction(() => {
+    for (const row of affected) {
+      const nextFolder = newPath + row.folder.slice(oldPath.length)
+      const nextFilePath = row.file_path.toLowerCase().startsWith(prefixLower)
+        ? newPath + row.file_path.slice(oldPath.length)
+        : row.file_path
+      const conflict = findByPathStmt.get(nextFilePath) as { id: number } | undefined
+      if (conflict && !affectedIds.has(conflict.id)) {
+        deleteStmt.run(conflict.id)
+      }
+      updateStmt.run(nextFilePath, nextFolder, row.id)
+    }
+  })
+
+  run()
+  return affected.length
+}

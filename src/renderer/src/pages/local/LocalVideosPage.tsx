@@ -16,6 +16,7 @@ import {
   Loader2,
   Maximize,
   Pause,
+  Pencil,
   Play,
   RefreshCw,
   Repeat,
@@ -33,6 +34,7 @@ import {
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import { Input } from '@/components/ui/input'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -113,6 +115,13 @@ export default function LocalVideosPage(): React.JSX.Element {
   const [removeTargets, setRemoveTargets] = useState<number[] | null>(null)
   const [deleteDiskFiles, setDeleteDiskFiles] = useState(false)
   const [removing, setRemoving] = useState(false)
+  const [renameTarget, setRenameTarget] = useState<
+    | { kind: 'video'; id: number; currentName: string }
+    | { kind: 'folder'; path: string; currentName: string }
+    | null
+  >(null)
+  const [renameInput, setRenameInput] = useState('')
+  const [renaming, setRenaming] = useState(false)
 
   const mainScrollRef = useRef<HTMLElement>(null)
   const justDraggedRef = useRef(false)
@@ -589,6 +598,73 @@ export default function LocalVideosPage(): React.JSX.Element {
     setRemoveTargets(ids)
   }
 
+  const openRenameVideoDialog = (video: LocalVideoItem): void => {
+    setRenameTarget({ kind: 'video', id: video.id, currentName: video.title })
+    setRenameInput(video.title)
+  }
+
+  const openRenameFolderDialog = (path: string, name: string): void => {
+    setRenameTarget({ kind: 'folder', path, currentName: name })
+    setRenameInput(name)
+  }
+
+  const handleRenameVideoDirect = async (id: number, newTitle: string): Promise<boolean> => {
+    try {
+      const updated = await window.api.localVideos.renameVideo(id, newTitle)
+      setVideos((prev) => prev.map((v) => (v.id === updated.id ? updated : v)))
+      toast.success(`已重命名为「${updated.title}」`)
+      return true
+    } catch (error) {
+      toast.error(`重命名失败：${(error as Error).message}`)
+      return false
+    }
+  }
+
+  const handleConfirmRename = async (): Promise<void> => {
+    if (!renameTarget || renaming) return
+    const nextName = renameInput.trim()
+    if (!nextName) {
+      toast.error('名称不能为空')
+      return
+    }
+    if (nextName === renameTarget.currentName) {
+      setRenameTarget(null)
+      return
+    }
+    setRenaming(true)
+    try {
+      if (renameTarget.kind === 'video') {
+        const updated = await window.api.localVideos.renameVideo(renameTarget.id, nextName)
+        setVideos((prev) => prev.map((v) => (v.id === updated.id ? updated : v)))
+        toast.success(`已重命名为「${updated.title}」`)
+      } else {
+        const res = await window.api.localVideos.renameFolder(renameTarget.path, nextName)
+        const oldLower = res.oldPath.toLowerCase()
+        const replacePrefix = (p: string): string => {
+          const lower = p.toLowerCase()
+          if (lower === oldLower) return res.newPath
+          if (lower.startsWith(`${oldLower}\\`) || lower.startsWith(`${oldLower}/`)) {
+            return res.newPath + p.slice(res.oldPath.length)
+          }
+          return p
+        }
+        setSelectedFolder((prev) => (prev ? replacePrefix(prev) : prev))
+        setExpandedTreePaths((prev) => {
+          const next = new Set<string>()
+          prev.forEach((p) => next.add(replacePrefix(p)))
+          return next
+        })
+        await loadVideos(true)
+        toast.success(`文件夹已重命名为「${nextName}」`)
+      }
+      setRenameTarget(null)
+    } catch (error) {
+      toast.error(`重命名失败：${(error as Error).message}`)
+    } finally {
+      setRenaming(false)
+    }
+  }
+
   const handleConfirmRemove = async (): Promise<void> => {
     if (!removeTargets || removeTargets.length === 0 || removing) return
     setRemoving(true)
@@ -915,6 +991,7 @@ export default function LocalVideosPage(): React.JSX.Element {
                   expandedPaths={expandedTreePaths}
                   onSelect={enterFolder}
                   onToggleExpand={toggleTreeExpanded}
+                  onRename={openRenameFolderDialog}
                   onAnalyze={(ids) => void handleAnalyzeIds(ids)}
                   onRemove={openRemoveDialog}
                 />
@@ -1032,6 +1109,18 @@ export default function LocalVideosPage(): React.JSX.Element {
                   {currentFolderNode && (
                     <button
                       type="button"
+                      onClick={() =>
+                        openRenameFolderDialog(currentFolderNode.path, currentFolderNode.name)
+                      }
+                      className="flex items-center gap-1 rounded-md border border-[var(--border)] bg-white px-2 py-1 text-[11px] text-[var(--text-primary)] hover:bg-[var(--surface-muted)]"
+                    >
+                      <Pencil size={11} />
+                      重命名目录
+                    </button>
+                  )}
+                  {currentFolderNode && (
+                    <button
+                      type="button"
                       onClick={() => openRemoveDialog(currentFolderNode.allIds)}
                       className="rounded-md border border-[#FF3B30]/30 bg-white px-2 py-1 text-[11px] text-[#FF3B30] hover:bg-[#FF3B30]/10"
                     >
@@ -1055,6 +1144,7 @@ export default function LocalVideosPage(): React.JSX.Element {
                         key={folder.path}
                         node={folder}
                         onEnter={enterFolder}
+                        onRename={openRenameFolderDialog}
                         onAnalyze={(ids) => void handleAnalyzeIds(ids)}
                         onRemove={openRemoveDialog}
                       />
@@ -1080,6 +1170,7 @@ export default function LocalVideosPage(): React.JSX.Element {
                           onPlay={(id) => setActiveVideoId(id)}
                           onRate={(id, rating) => void handleRateSingle(id, rating)}
                           onAnalyze={(id) => void handleAnalyzeIds([id])}
+                          onRename={openRenameVideoDialog}
                           onMove={(id) => void handleMoveIds([id])}
                           onOpenFolder={(id) =>
                             void window.api.localVideos
@@ -1118,6 +1209,7 @@ export default function LocalVideosPage(): React.JSX.Element {
                     onPlay={(id) => setActiveVideoId(id)}
                     onRate={(id, rating) => void handleRateSingle(id, rating)}
                     onAnalyze={(id) => void handleAnalyzeIds([id])}
+                    onRename={openRenameVideoDialog}
                     onMove={(id) => void handleMoveIds([id])}
                     onOpenFolder={(id) =>
                       void window.api.localVideos
@@ -1236,9 +1328,58 @@ export default function LocalVideosPage(): React.JSX.Element {
               .catch((e) => toast.error((e as Error).message))
           }
           onMove={() => handleMoveIds([activeVideo.id])}
+          onRename={(newTitle) => handleRenameVideoDirect(activeVideo.id, newTitle)}
           onRequestRemove={() => openRemoveDialog([activeVideo.id])}
         />
       )}
+
+      {/* 重命名对话框（视频 / 文件夹共用） */}
+      <Dialog
+        open={Boolean(renameTarget)}
+        onOpenChange={(open) => {
+          if (!open && !renaming) setRenameTarget(null)
+        }}
+      >
+        <DialogContent className="sm:max-w-[420px]">
+          <DialogHeader>
+            <DialogTitle>
+              {renameTarget?.kind === 'folder' ? '重命名文件夹' : '重命名视频'}
+            </DialogTitle>
+            <DialogDescription>
+              {renameTarget?.kind === 'folder'
+                ? '将同时重命名磁盘文件夹，并自动更新该目录及子目录下所有记录路径（保留全部评级与 AI 分析）。'
+                : '将同时重命名磁盘上的视频文件（保留原扩展名，不影响评级与 AI 分析）。'}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="py-2">
+            <Input
+              autoFocus
+              value={renameInput}
+              disabled={renaming}
+              onChange={(e) => setRenameInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  void handleConfirmRename()
+                }
+              }}
+              placeholder={renameTarget?.kind === 'folder' ? '输入新文件夹名…' : '输入新视频名…'}
+            />
+          </div>
+          <DialogFooter className="gap-2 sm:gap-2">
+            <Button variant="outline" disabled={renaming} onClick={() => setRenameTarget(null)}>
+              取消
+            </Button>
+            <Button
+              disabled={renaming || !renameInput.trim()}
+              onClick={() => void handleConfirmRename()}
+              className="bg-[#0A84FF] text-white hover:bg-[#0060D5]"
+            >
+              {renaming ? '保存中…' : '确认重命名'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* 移出/删除确认对话框 */}
       <Dialog
@@ -1286,6 +1427,7 @@ function FolderTreeRow({
   expandedPaths,
   onSelect,
   onToggleExpand,
+  onRename,
   onAnalyze,
   onRemove
 }: {
@@ -1295,6 +1437,7 @@ function FolderTreeRow({
   expandedPaths: Set<string>
   onSelect: (path: string) => void
   onToggleExpand: (path: string) => void
+  onRename: (path: string, name: string) => void
   onAnalyze: (ids: number[]) => void
   onRemove: (ids: number[]) => void
 }): React.JSX.Element {
@@ -1350,6 +1493,17 @@ function FolderTreeRow({
           <span className="shrink-0 font-mono text-[11px] opacity-70">{node.totalCount}</span>
         </button>
         <div className="hidden shrink-0 items-center gap-0.5 group-hover:flex">
+          <button
+            type="button"
+            title="重命名此文件夹"
+            onClick={(e) => {
+              e.stopPropagation()
+              onRename(node.path, node.name)
+            }}
+            className="rounded p-1 text-[var(--text-secondary)] hover:bg-white hover:text-[#0A84FF]"
+          >
+            <Pencil size={11} />
+          </button>
           {node.unanalyzedIds.length > 0 && (
             <button
               type="button"
@@ -1387,6 +1541,7 @@ function FolderTreeRow({
               expandedPaths={expandedPaths}
               onSelect={onSelect}
               onToggleExpand={onToggleExpand}
+              onRename={onRename}
               onAnalyze={onAnalyze}
               onRemove={onRemove}
             />
@@ -1400,11 +1555,13 @@ function FolderTreeRow({
 function FolderCard({
   node,
   onEnter,
+  onRename,
   onAnalyze,
   onRemove
 }: {
   node: FolderTreeNode
   onEnter: (path: string) => void
+  onRename: (path: string, name: string) => void
   onAnalyze: (ids: number[]) => void
   onRemove: (ids: number[]) => void
 }): React.JSX.Element {
@@ -1457,6 +1614,14 @@ function FolderCard({
           className="absolute right-1.5 top-1.5 hidden items-center gap-1 group-hover:flex"
           onClick={(e) => e.stopPropagation()}
         >
+          <button
+            type="button"
+            title="重命名此文件夹"
+            onClick={() => onRename(node.path, node.name)}
+            className="grid h-6 w-6 place-items-center rounded-md bg-black/60 text-white hover:bg-[#0A84FF]"
+          >
+            <Pencil size={12} />
+          </button>
           {node.unanalyzedIds.length > 0 && (
             <button
               type="button"
@@ -1499,6 +1664,7 @@ function LocalVideoCard({
   onPlay,
   onRate,
   onAnalyze,
+  onRename,
   onMove,
   onOpenFolder,
   onRemove
@@ -1511,6 +1677,7 @@ function LocalVideoCard({
   onPlay: (id: number) => void
   onRate: (id: number, rating: ManualRating) => void
   onAnalyze: (id: number) => void
+  onRename: (video: LocalVideoItem) => void
   onMove: (id: number) => void
   onOpenFolder: (id: number) => void
   onRemove: (id: number) => void
@@ -1652,6 +1819,14 @@ function LocalVideoCard({
         <ContextMenuSeparator className="bg-[var(--border)]" />
         <ContextMenuItem
           disabled={video.file_missing}
+          onClick={() => onRename(video)}
+          className="h-7 rounded-[6px] px-2 text-xs text-[var(--text-primary)] focus:bg-[var(--surface-muted)]"
+        >
+          <Pencil size={13} className="mr-2" />
+          重命名…
+        </ContextMenuItem>
+        <ContextMenuItem
+          disabled={video.file_missing}
           onClick={() => onMove(video.id)}
           className="h-7 rounded-[6px] px-2 text-xs text-[var(--text-primary)] focus:bg-[var(--surface-muted)]"
         >
@@ -1689,6 +1864,7 @@ function LocalVideoPlayerModal({
   onStopAnalysis,
   onOpenFolder,
   onMove,
+  onRename,
   onRequestRemove
 }: {
   video: LocalVideoItem
@@ -1701,6 +1877,7 @@ function LocalVideoPlayerModal({
   onStopAnalysis: () => void
   onOpenFolder: () => void
   onMove: () => Promise<boolean>
+  onRename: (newTitle: string) => Promise<boolean>
   onRequestRemove: () => void
 }): React.JSX.Element {
   const videoRef = useRef<HTMLVideoElement | null>(null)
@@ -1719,6 +1896,9 @@ function LocalVideoPlayerModal({
   const [rateMenuOpen, setRateMenuOpen] = useState(false)
   const [loop, setLoop] = useState(false)
   const [showTranscript, setShowTranscript] = useState(false)
+  const [editingTitle, setEditingTitle] = useState(false)
+  const [titleDraft, setTitleDraft] = useState(video.title)
+  const [savingTitle, setSavingTitle] = useState(false)
 
   const position = allVideos.findIndex((item) => item.id === video.id)
   const showNav = position >= 0 && allVideos.length > 1
@@ -1740,7 +1920,9 @@ function LocalVideoPlayerModal({
     setRate(1)
     setRateMenuOpen(false)
     setShowTranscript(false)
-  }, [video.id, video.duration])
+    setEditingTitle(false)
+    setTitleDraft(video.title)
+  }, [video.id, video.duration, video.title])
 
   const togglePlay = useCallback((): void => {
     const el = videoRef.current
@@ -1762,6 +1944,40 @@ function LocalVideoPlayerModal({
     }
     const moved = await onMove()
     if (!moved && el && savedSrc) {
+      el.addEventListener(
+        'loadedmetadata',
+        () => {
+          el.currentTime = savedTime
+        },
+        { once: true }
+      )
+      el.src = savedSrc
+      el.load()
+    }
+  }
+
+  const handleSaveTitle = async (): Promise<void> => {
+    const trimmed = titleDraft.trim()
+    if (!trimmed || savingTitle) return
+    if (trimmed === video.title) {
+      setEditingTitle(false)
+      return
+    }
+    setSavingTitle(true)
+    const el = videoRef.current
+    const savedSrc = el?.getAttribute('src') || ''
+    const savedTime = el?.currentTime || 0
+    if (el) {
+      el.pause()
+      el.removeAttribute('src')
+      el.load()
+      await new Promise((r) => window.setTimeout(r, 80))
+    }
+    const ok = await onRename(trimmed)
+    setSavingTitle(false)
+    if (ok) {
+      setEditingTitle(false)
+    } else if (el && savedSrc) {
       el.addEventListener(
         'loadedmetadata',
         () => {
@@ -2065,9 +2281,65 @@ function LocalVideoPlayerModal({
           <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-[18px] py-4">
             {/* 标题与元信息 */}
             <div>
-              <h3 className="break-words text-base font-bold text-[var(--text-primary)]">
-                {video.title}
-              </h3>
+              {editingTitle ? (
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    autoFocus
+                    value={titleDraft}
+                    disabled={savingTitle}
+                    onChange={(e) => setTitleDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault()
+                        void handleSaveTitle()
+                      } else if (e.key === 'Escape') {
+                        setEditingTitle(false)
+                        setTitleDraft(video.title)
+                      }
+                    }}
+                    className="h-8 text-xs"
+                  />
+                  <Button
+                    size="sm"
+                    disabled={savingTitle || !titleDraft.trim()}
+                    onClick={() => void handleSaveTitle()}
+                    className="h-8 shrink-0 bg-[#0A84FF] px-2.5 text-xs text-white hover:bg-[#0060D5]"
+                  >
+                    {savingTitle ? '…' : '保存'}
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={savingTitle}
+                    onClick={() => {
+                      setEditingTitle(false)
+                      setTitleDraft(video.title)
+                    }}
+                    className="h-8 shrink-0 px-2 text-xs"
+                  >
+                    取消
+                  </Button>
+                </div>
+              ) : (
+                <div className="flex items-start gap-1.5">
+                  <h3 className="min-w-0 flex-1 break-words text-base font-bold text-[var(--text-primary)]">
+                    {video.title}
+                  </h3>
+                  {!video.file_missing && (
+                    <button
+                      type="button"
+                      title="重命名视频"
+                      onClick={() => {
+                        setTitleDraft(video.title)
+                        setEditingTitle(true)
+                      }}
+                      className="mt-0.5 shrink-0 rounded p-1 text-[var(--text-tertiary)] hover:bg-[var(--surface-muted)] hover:text-[var(--text-primary)]"
+                    >
+                      <Pencil size={13} />
+                    </button>
+                  )}
+                </div>
+              )}
               <p className="mt-1 text-[11px] text-[var(--text-tertiary)]">
                 {[
                   video.duration > 0 ? fmtTime(video.duration) : null,

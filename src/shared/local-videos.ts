@@ -59,6 +59,12 @@ export interface LocalVideoMoveResult {
   errors?: string[]
 }
 
+export interface LocalVideoRenameFolderResult {
+  oldPath: string
+  newPath: string
+  updated: number
+}
+
 export interface LocalVideoProgressEvent {
   id: number
   status: LocalVideoAnalysisStatus

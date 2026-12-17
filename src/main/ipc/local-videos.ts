@@ -12,6 +12,8 @@ import {
   pickAndImportLocalFolder,
   rateLocalVideo,
   removeLocalVideos,
+  renameLocalFolder,
+  renameLocalVideo,
   stopLocalVideoAnalysis,
   syncLocalVideoFolders
 } from '../services/local-videos'
@@ -28,6 +30,12 @@ export function registerLocalVideosIpc(): void {
   ipcMain.handle('localVideos:syncFolders', () => syncLocalVideoFolders())
   ipcMain.handle('localVideos:moveToFolder', (_event, ids: number[], targetDir?: string) =>
     moveLocalVideosToFolder(Array.isArray(ids) ? ids : [], targetDir)
+  )
+  ipcMain.handle('localVideos:renameVideo', (_event, id: number, newTitle: string) =>
+    renameLocalVideo(id, newTitle)
+  )
+  ipcMain.handle('localVideos:renameFolder', (_event, folderPath: string, newName: string) =>
+    renameLocalFolder(folderPath, newName)
   )
   ipcMain.handle('localVideos:remove', (_event, ids: number[], deleteDiskFiles?: boolean) =>
     removeLocalVideos(Array.isArray(ids) ? ids : [], Boolean(deleteDiskFiles))

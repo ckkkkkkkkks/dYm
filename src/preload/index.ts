@@ -32,6 +32,7 @@ import type {
   LocalVideoItem,
   LocalVideoMoveResult,
   LocalVideoProgressEvent,
+  LocalVideoRenameFolderResult,
   LocalVideoSyncResult
 } from '../shared/local-videos'
 
@@ -524,6 +525,10 @@ const localVideosAPI = {
   syncFolders: (): Promise<LocalVideoSyncResult> => ipcRenderer.invoke('localVideos:syncFolders'),
   moveToFolder: (ids: number[], targetDir?: string): Promise<LocalVideoMoveResult> =>
     ipcRenderer.invoke('localVideos:moveToFolder', ids, targetDir),
+  renameVideo: (id: number, newTitle: string): Promise<LocalVideoItem> =>
+    ipcRenderer.invoke('localVideos:renameVideo', id, newTitle),
+  renameFolder: (folderPath: string, newName: string): Promise<LocalVideoRenameFolderResult> =>
+    ipcRenderer.invoke('localVideos:renameFolder', folderPath, newName),
   remove: (ids: number[], deleteDiskFiles?: boolean): Promise<number> =>
     ipcRenderer.invoke('localVideos:remove', ids, deleteDiskFiles),
   setRating: (id: number, rating: string): Promise<LocalVideoItem | undefined> =>

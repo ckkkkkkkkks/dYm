@@ -22,6 +22,7 @@ import {
   insertLocalVideo,
   listLocalVideoRows,
   relocateLocalVideo,
+  renameLocalFolderRows,
   resetStaleLocalVideoAnalysis,
   saveLocalVideoAnalysis,
   setLocalVideoAnalysisStatus,
@@ -62,6 +63,7 @@ import type {
   LocalVideoItem,
   LocalVideoMoveResult,
   LocalVideoProgressEvent,
+  LocalVideoRenameFolderResult,
   LocalVideoSyncResult
 } from '../../../shared/local-videos'
 
@@ -642,6 +644,105 @@ export async function moveLocalVideosToFolder(
   }
 
   return { canceled: false, moved, skipped, failed, targetDir, errors }
+}
+
+const ILLEGAL_NAME_RE = /[<>:"/\\|?*\u0000-\u001f]/
+
+function validateBaseName(raw: string, label: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) throw new Error(`${label}不能为空`)
+  if (trimmed === '.' || trimmed === '..') throw new Error(`${label}无效`)
+  if (ILLEGAL_NAME_RE.test(trimmed)) {
+    throw new Error(`${label}不能包含 \\ / : * ? " < > | 等特殊字符`)
+  }
+  if (/[. ]$/.test(trimmed)) {
+    throw new Error(`${label}不能以点号或空格结尾`)
+  }
+  return trimmed
+}
+
+export async function renameLocalVideo(id: number, rawNewTitle: string): Promise<LocalVideoItem> {
+  const row = getLocalVideoRowById(id)
+  if (!row) throw new Error('视频记录不存在')
+  if (!existsSync(row.file_path)) throw new Error(`原视频文件不存在：${row.file_path}`)
+
+  const ext = extname(row.file_path)
+  let cleanTitle = validateBaseName(rawNewTitle, '视频名称')
+  if (ext && cleanTitle.toLowerCase().endsWith(ext.toLowerCase()) && cleanTitle.length > ext.length) {
+    cleanTitle = validateBaseName(cleanTitle.slice(0, -ext.length), '视频名称')
+  }
+
+  const destPath = join(dirname(row.file_path), `${cleanTitle}${ext}`)
+  if (destPath === row.file_path) return toLocalVideoItem(row)
+
+  const sameCaseInsensitive = destPath.toLowerCase() === row.file_path.toLowerCase()
+  if (!sameCaseInsensitive && existsSync(destPath)) {
+    throw new Error(`同目录下已存在同名文件：${cleanTitle}${ext}`)
+  }
+
+  await moveFileSafe(row.file_path, destPath)
+
+  const stale = getLocalVideoRowByPath(destPath)
+  if (stale && stale.id !== row.id) {
+    deleteLocalVideoRows([stale.id])
+  }
+
+  const size = row.file_size > 0 ? row.file_size : statSync(destPath).size
+  const hash = row.file_hash || computeFileFingerprint(destPath, size)
+  const updated = relocateLocalVideo(row.id, {
+    file_path: destPath,
+    title: cleanTitle,
+    folder: dirname(destPath),
+    file_size: size,
+    file_hash: hash
+  })
+  return toLocalVideoItem(updated ?? row)
+}
+
+export async function renameLocalFolder(
+  folderPath: string,
+  rawNewName: string
+): Promise<LocalVideoRenameFolderResult> {
+  const oldPath = resolve(folderPath)
+  const parentDir = dirname(oldPath)
+  if (!oldPath || parentDir === oldPath) {
+    throw new Error('磁盘根目录不支持重命名')
+  }
+  if (!existsSync(oldPath)) {
+    throw new Error(`文件夹不存在：${oldPath}`)
+  }
+
+  const cleanName = validateBaseName(rawNewName, '文件夹名称')
+  const newPath = join(parentDir, cleanName)
+  if (newPath === oldPath) {
+    return { oldPath, newPath, updated: 0 }
+  }
+
+  const sameCaseInsensitive = newPath.toLowerCase() === oldPath.toLowerCase()
+  if (!sameCaseInsensitive && existsSync(newPath)) {
+    throw new Error(`同级目录下已存在同名文件夹：${cleanName}`)
+  }
+
+  await moveFileSafe(oldPath, newPath)
+
+  const updated = renameLocalFolderRows(oldPath, newPath, sep)
+
+  // 同步更新已记住的根目录列表，保证后续「同步目录」仍能扫到重命名后的目录
+  const oldLower = oldPath.toLowerCase()
+  const prefixLower = oldLower + sep.toLowerCase()
+  const nextRoots = getSavedRoots().map((root) => {
+    const abs = resolve(root)
+    const lower = abs.toLowerCase()
+    if (lower === oldLower || lower.startsWith(prefixLower)) {
+      return newPath + abs.slice(oldPath.length)
+    }
+    return abs
+  })
+  if (nextRoots.length > 0) {
+    setSetting(LOCAL_VIDEO_ROOTS_KEY, JSON.stringify(compactRoots(nextRoots)))
+  }
+
+  return { oldPath, newPath, updated }
 }
 
 export async function pickAndImportLocalFiles(): Promise<LocalVideoImportResult> {
