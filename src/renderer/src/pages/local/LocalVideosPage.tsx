@@ -452,25 +452,45 @@ export default function LocalVideosPage(): React.JSX.Element {
     }
   }
 
-  const handleMoveIds = async (ids: number[], targetDir?: string): Promise<void> => {
-    if (ids.length === 0 || moving) return
+  const handleMoveIds = async (ids: number[], targetDir?: string): Promise<boolean> => {
+    if (ids.length === 0 || moving) return false
     setMoving(true)
     try {
+      const movedSet = new Set(ids)
+      const movingActive = activeVideoId !== null && movedSet.has(activeVideoId)
+      let nextActiveId: number | null = activeVideoId
+      if (movingActive) {
+        const idx = filteredVideos.findIndex((v) => v.id === activeVideoId)
+        const remaining = filteredVideos.filter((v) => !movedSet.has(v.id))
+        nextActiveId = remaining[idx]?.id ?? remaining[idx - 1]?.id ?? null
+      }
+
       const res = await window.api.localVideos.moveToFolder(ids, targetDir)
-      if (res.canceled) return
+      if (res.canceled) return false
       await loadVideos(true)
       setSelectedIds(new Set())
+      if (movingActive && res.moved > 0 && selectedFolder) {
+        // 正在当前文件夹内播放时移走当前视频，自动切到同目录下一条，避免留在已移去的目标文件夹里
+        setActiveVideoId(nextActiveId)
+      }
       const parts: string[] = []
       if (res.moved > 0) parts.push(`已移动 ${res.moved} 个`)
       if (res.skipped > 0) parts.push(`跳过 ${res.skipped} 个`)
       if (res.failed > 0) parts.push(`失败 ${res.failed} 个`)
+      const firstErr = res.errors?.[0]
       if (res.failed > 0 && res.moved === 0) {
-        toast.error(`移动失败（${res.failed} 个文件无法移动）`)
+        toast.error(firstErr ? `移动失败：${firstErr}` : `移动失败（${res.failed} 个文件无法移动）`)
+        return false
+      }
+      if (res.failed > 0 && firstErr) {
+        toast.warning(`${parts.join('，')}（${firstErr}）`)
       } else {
         toast.success(`${parts.join('，')} → ${folderBasename(res.targetDir) || res.targetDir}`)
       }
+      return res.moved > 0
     } catch (error) {
       toast.error(`移动失败：${(error as Error).message}`)
+      return false
     } finally {
       setMoving(false)
     }
@@ -1215,7 +1235,7 @@ export default function LocalVideosPage(): React.JSX.Element {
               .openFolder(activeVideo.id)
               .catch((e) => toast.error((e as Error).message))
           }
-          onMove={() => void handleMoveIds([activeVideo.id])}
+          onMove={() => handleMoveIds([activeVideo.id])}
           onRequestRemove={() => openRemoveDialog([activeVideo.id])}
         />
       )}
@@ -1680,7 +1700,7 @@ function LocalVideoPlayerModal({
   onAnalyze: () => void
   onStopAnalysis: () => void
   onOpenFolder: () => void
-  onMove: () => void
+  onMove: () => Promise<boolean>
   onRequestRemove: () => void
 }): React.JSX.Element {
   const videoRef = useRef<HTMLVideoElement | null>(null)
@@ -1728,6 +1748,31 @@ function LocalVideoPlayerModal({
     if (el.paused) void el.play()
     else el.pause()
   }, [])
+
+  const handleMoveReleaseAndRun = async (): Promise<void> => {
+    // Windows 下播放中的 <video> 会占用文件句柄导致 rename 报 EBUSY，先释放播放句柄再移动
+    const el = videoRef.current
+    const savedSrc = el?.getAttribute('src') || ''
+    const savedTime = el?.currentTime || 0
+    if (el) {
+      el.pause()
+      el.removeAttribute('src')
+      el.load()
+      await new Promise((r) => window.setTimeout(r, 80))
+    }
+    const moved = await onMove()
+    if (!moved && el && savedSrc) {
+      el.addEventListener(
+        'loadedmetadata',
+        () => {
+          el.currentTime = savedTime
+        },
+        { once: true }
+      )
+      el.src = savedSrc
+      el.load()
+    }
+  }
 
   const seekToTime = (sec: number): void => {
     const el = videoRef.current
@@ -2079,7 +2124,7 @@ function LocalVideoPlayerModal({
               <button
                 type="button"
                 disabled={video.file_missing}
-                onClick={onMove}
+                onClick={() => void handleMoveReleaseAndRun()}
                 className="flex h-8 items-center justify-center gap-1 rounded-[6px] border border-[var(--border)] bg-white text-xs text-[var(--text-primary)] hover:bg-[var(--surface-muted)] disabled:opacity-40"
               >
                 <FolderInput size={12} />

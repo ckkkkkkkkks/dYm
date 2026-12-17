@@ -534,17 +534,33 @@ function uniqueDestPath(targetDir: string, originalFilePath: string): string {
   return candidate
 }
 
+function delayMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
 async function moveFileSafe(src: string, dest: string): Promise<void> {
-  try {
-    await rename(src, dest)
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === 'EXDEV') {
-      // 跨盘符移动（如 C: → E:）：先复制再删源
-      await copyFile(src, dest)
-      await unlink(src)
+  const retryDelays = [150, 300, 600, 1000]
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rename(src, dest)
       return
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code
+      if (code === 'EXDEV') {
+        // 跨盘符移动（如 C: → E:）：先复制再删源
+        await copyFile(src, dest)
+        await unlink(src)
+        return
+      }
+      if (
+        (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') &&
+        attempt < retryDelays.length
+      ) {
+        await delayMs(retryDelays[attempt])
+        continue
+      }
+      throw error
     }
-    throw error
   }
 }
 
@@ -554,14 +570,23 @@ export async function moveLocalVideosToFolder(
 ): Promise<LocalVideoMoveResult> {
   let targetDir = explicitTargetDir?.trim() ? resolve(explicitTargetDir.trim()) : ''
   if (!targetDir) {
+    // 默认打开源文件所在目录的上一级（避免 Windows 总是记住上一次选中的 B 文件夹）
+    let defaultPath: string | undefined
+    const firstRow = ids.length > 0 ? getLocalVideoRowById(ids[0]) : undefined
+    if (firstRow?.folder) {
+      const parent = dirname(firstRow.folder)
+      if (parent && existsSync(parent)) defaultPath = parent
+      else if (existsSync(firstRow.folder)) defaultPath = firstRow.folder
+    }
     const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
     const options: Electron.OpenDialogOptions = {
       title: '选择目标文件夹',
+      defaultPath,
       properties: ['openDirectory', 'createDirectory']
     }
     const res = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
     if (res.canceled || res.filePaths.length === 0) {
-      return { canceled: true, moved: 0, skipped: 0, failed: 0, targetDir: '' }
+      return { canceled: true, moved: 0, skipped: 0, failed: 0, targetDir: '', errors: [] }
     }
     targetDir = resolve(res.filePaths[0])
   }
@@ -572,6 +597,7 @@ export async function moveLocalVideosToFolder(
   let moved = 0
   let skipped = 0
   let failed = 0
+  const errors: string[] = []
 
   for (const id of ids) {
     const row = getLocalVideoRowById(id)
@@ -581,6 +607,7 @@ export async function moveLocalVideosToFolder(
     }
     if (!existsSync(row.file_path)) {
       failed++
+      errors.push(`源文件不存在：${row.file_path}`)
       continue
     }
     if (resolve(dirname(row.file_path)).toLowerCase() === targetDir.toLowerCase()) {
@@ -591,6 +618,11 @@ export async function moveLocalVideosToFolder(
     const destPath = uniqueDestPath(targetDir, row.file_path)
     try {
       await moveFileSafe(row.file_path, destPath)
+      // 清理可能残留的同路径旧记录，避免 UNIQUE(file_path) 冲突导致磁盘已移走但库未更新
+      const stale = getLocalVideoRowByPath(destPath)
+      if (stale && stale.id !== row.id) {
+        deleteLocalVideoRows([stale.id])
+      }
       const size = row.file_size > 0 ? row.file_size : statSync(destPath).size
       const hash = row.file_hash || computeFileFingerprint(destPath, size)
       relocateLocalVideo(row.id, {
@@ -602,12 +634,14 @@ export async function moveLocalVideosToFolder(
       })
       moved++
     } catch (error) {
+      const msg = (error as Error).message || String(error)
       console.error(`[LocalVideos] 移动文件失败 ${row.file_path} -> ${destPath}:`, error)
+      errors.push(`${row.title}：${msg}`)
       failed++
     }
   }
 
-  return { canceled: false, moved, skipped, failed, targetDir }
+  return { canceled: false, moved, skipped, failed, targetDir, errors }
 }
 
 export async function pickAndImportLocalFiles(): Promise<LocalVideoImportResult> {

@@ -56,6 +56,7 @@ export interface LocalVideoMoveResult {
   skipped: number
   failed: number
   targetDir: string
+  errors?: string[]
 }
 
 export interface LocalVideoProgressEvent {
