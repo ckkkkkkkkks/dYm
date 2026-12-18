@@ -862,6 +862,16 @@ export function openLocalVideoInFolder(id: number): void {
   }
 }
 
+export async function openLocalVideoExternal(id: number): Promise<void> {
+  const row = getLocalVideoRowById(id)
+  if (!row) throw new Error('本地视频记录不存在')
+  if (!existsSync(row.file_path)) {
+    throw new Error(`文件不存在：${row.file_path}`)
+  }
+  const failure = await shell.openPath(row.file_path)
+  if (failure) throw new Error(failure)
+}
+
 export function getAnalyzingLocalVideoIds(): number[] {
   return [...activeIds]
 }

@@ -921,6 +921,7 @@ declare global {
     setRating: (id: number, rating: string) => Promise<LocalVideoItem | undefined>
     batchSetRating: (ids: number[], rating: string) => Promise<number>
     openFolder: (id: number) => Promise<void>
+    openExternal: (id: number) => Promise<void>
     analyze: (ids: number[], providerId?: string | null) => Promise<{ started: number }>
     stopAnalysis: () => Promise<void>
     getAnalyzingIds: () => Promise<number[]>

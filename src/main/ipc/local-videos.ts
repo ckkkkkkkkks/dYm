@@ -7,6 +7,7 @@ import {
   initLocalVideosService,
   listLocalVideos,
   moveLocalVideosToFolder,
+  openLocalVideoExternal,
   openLocalVideoInFolder,
   pickAndImportLocalFiles,
   pickAndImportLocalFolder,
@@ -47,6 +48,7 @@ export function registerLocalVideosIpc(): void {
     batchRateLocalVideos(Array.isArray(ids) ? ids : [], rating)
   )
   ipcMain.handle('localVideos:openFolder', (_event, id: number) => openLocalVideoInFolder(id))
+  ipcMain.handle('localVideos:openExternal', (_event, id: number) => openLocalVideoExternal(id))
   ipcMain.handle('localVideos:analyze', (_event, ids: number[], providerId?: string | null) =>
     analyzeLocalVideos(Array.isArray(ids) ? ids : [], providerId)
   )

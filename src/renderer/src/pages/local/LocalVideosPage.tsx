@@ -7,6 +7,7 @@ import {
   ChevronRight,
   ChevronUp,
   CircleAlert,
+  ExternalLink,
   FileVideo,
   Folder,
   FolderInput,
@@ -1216,6 +1217,11 @@ export default function LocalVideosPage(): React.JSX.Element {
                               .openFolder(id)
                               .catch((e) => toast.error((e as Error).message))
                           }
+                          onOpenExternal={(id) =>
+                            void window.api.localVideos
+                              .openExternal(id)
+                              .catch((e) => toast.error(`打开外部播放器失败：${(e as Error).message}`))
+                          }
                           onRemove={(id) => openRemoveDialog([id])}
                         />
                       ))}
@@ -1254,6 +1260,11 @@ export default function LocalVideosPage(): React.JSX.Element {
                       void window.api.localVideos
                         .openFolder(id)
                         .catch((e) => toast.error((e as Error).message))
+                    }
+                    onOpenExternal={(id) =>
+                      void window.api.localVideos
+                        .openExternal(id)
+                        .catch((e) => toast.error(`打开外部播放器失败：${(e as Error).message}`))
                     }
                     onRemove={(id) => openRemoveDialog([id])}
                   />
@@ -1365,6 +1376,11 @@ export default function LocalVideosPage(): React.JSX.Element {
             void window.api.localVideos
               .openFolder(activeVideo.id)
               .catch((e) => toast.error((e as Error).message))
+          }
+          onOpenExternal={() =>
+            void window.api.localVideos
+              .openExternal(activeVideo.id)
+              .catch((e) => toast.error(`打开外部播放器失败：${(e as Error).message}`))
           }
           onMove={() => handleMoveIds([activeVideo.id])}
           onRename={(newTitle) => handleRenameVideoDirect(activeVideo.id, newTitle)}
@@ -1706,6 +1722,7 @@ function LocalVideoCard({
   onRename,
   onMove,
   onOpenFolder,
+  onOpenExternal,
   onRemove
 }: {
   video: LocalVideoItem
@@ -1719,6 +1736,7 @@ function LocalVideoCard({
   onRename: (video: LocalVideoItem) => void
   onMove: (id: number) => void
   onOpenFolder: (id: number) => void
+  onOpenExternal: (id: number) => void
   onRemove: (id: number) => void
 }): React.JSX.Element {
   const isAnalyzing = video.analysis_status === 'analyzing'
@@ -1838,7 +1856,15 @@ function LocalVideoCard({
           className="h-7 rounded-[6px] px-2 text-xs text-[var(--text-primary)] focus:bg-[var(--accent)] focus:text-white"
         >
           <Play size={13} className="mr-2" />
-          播放
+          内置播放
+        </ContextMenuItem>
+        <ContextMenuItem
+          disabled={video.file_missing}
+          onClick={() => onOpenExternal(video.id)}
+          className="h-7 rounded-[6px] px-2 text-xs text-[var(--text-primary)] focus:bg-[var(--surface-muted)]"
+        >
+          <ExternalLink size={13} className="mr-2" />
+          用本机默认播放器打开
         </ContextMenuItem>
         <ContextMenuItem
           onClick={() => onAnalyze(video.id)}
@@ -1902,6 +1928,7 @@ function LocalVideoPlayerModal({
   onAnalyze,
   onStopAnalysis,
   onOpenFolder,
+  onOpenExternal,
   onMove,
   onRename,
   onRequestRemove
@@ -1915,6 +1942,7 @@ function LocalVideoPlayerModal({
   onAnalyze: () => void
   onStopAnalysis: () => void
   onOpenFolder: () => void
+  onOpenExternal: () => void
   onMove: () => Promise<boolean>
   onRename: (newTitle: string) => Promise<boolean>
   onRequestRemove: () => void
@@ -1926,6 +1954,7 @@ function LocalVideoPlayerModal({
   const volumeDragRef = useRef(false)
 
   const [playing, setPlaying] = useState(false)
+  const [playbackError, setPlaybackError] = useState(false)
   const [currentTime, setCurrentTime] = useState(0)
   const [duration, setDuration] = useState(video.duration || 0)
   const [buffered, setBuffered] = useState(0)
@@ -1953,6 +1982,7 @@ function LocalVideoPlayerModal({
 
   useEffect(() => {
     setPlaying(false)
+    setPlaybackError(false)
     setCurrentTime(0)
     setDuration(video.duration || 0)
     setBuffered(0)
@@ -2124,30 +2154,52 @@ function LocalVideoPlayerModal({
                 className="absolute inset-0 h-full w-full scale-110 object-cover opacity-25 blur-2xl"
               />
             )}
-            <video
-              ref={videoRef}
-              key={video.file_url_path}
-              src={toMediaSrc(video.file_url_path)}
-              poster={video.cover_url_path ? toMediaSrc(video.cover_url_path) : undefined}
-              className="relative h-full max-w-full object-contain"
-              autoPlay
-              loop={loop}
-              playsInline
-              onPlay={() => setPlaying(true)}
-              onPause={() => setPlaying(false)}
-              onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
-              onDurationChange={(e) => setDuration(e.currentTarget.duration)}
-              onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
-              onProgress={(e) => {
-                const v = e.currentTarget
-                if (v.buffered.length > 0) setBuffered(v.buffered.end(v.buffered.length - 1))
-              }}
-              onVolumeChange={(e) => {
-                setVolume(e.currentTarget.volume)
-                setIsMuted(e.currentTarget.muted)
-              }}
-              onClick={togglePlay}
-            />
+            {playbackError ? (
+              <div className="relative z-10 flex max-w-sm flex-col items-center gap-3 rounded-2xl border border-white/15 bg-black/65 px-6 py-6 text-center text-white backdrop-blur-md">
+                <CircleAlert size={28} className="text-[#FF9500]" />
+                <div className="space-y-1">
+                  <p className="text-sm font-semibold">内置播放器无法解码此视频格式</p>
+                  <p className="text-xs text-white/65">
+                    .MOV / HEVC / ProRes / 部分 MKV 等格式受浏览器内核限制，请直接用本机默认播放器播放
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={video.file_missing}
+                  onClick={onOpenExternal}
+                  className="flex h-9 items-center gap-1.5 rounded-lg bg-[#0A84FF] px-4 text-xs font-medium text-white hover:bg-[#0060D5] disabled:opacity-40"
+                >
+                  <ExternalLink size={14} />
+                  用本机默认播放器打开
+                </button>
+              </div>
+            ) : (
+              <video
+                ref={videoRef}
+                key={video.file_url_path}
+                src={toMediaSrc(video.file_url_path)}
+                poster={video.cover_url_path ? toMediaSrc(video.cover_url_path) : undefined}
+                className="relative h-full max-w-full object-contain"
+                autoPlay
+                loop={loop}
+                playsInline
+                onPlay={() => setPlaying(true)}
+                onPause={() => setPlaying(false)}
+                onError={() => setPlaybackError(true)}
+                onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+                onDurationChange={(e) => setDuration(e.currentTarget.duration)}
+                onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
+                onProgress={(e) => {
+                  const v = e.currentTarget
+                  if (v.buffered.length > 0) setBuffered(v.buffered.end(v.buffered.length - 1))
+                }}
+                onVolumeChange={(e) => {
+                  setVolume(e.currentTarget.volume)
+                  setIsMuted(e.currentTarget.muted)
+                }}
+                onClick={togglePlay}
+              />
+            )}
             {showNav && (
               <>
                 <button
@@ -2404,6 +2456,15 @@ function LocalVideoPlayerModal({
 
             {/* 操作栏 */}
             <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                disabled={video.file_missing}
+                onClick={onOpenExternal}
+                className="col-span-2 flex h-8 items-center justify-center gap-1.5 rounded-[6px] border border-[#0A84FF]/35 bg-[#E8F0FE] text-xs font-medium text-[#0A84FF] hover:bg-[#D2E3FC] disabled:opacity-40"
+              >
+                <ExternalLink size={12} />
+                用本机默认播放器打开
+              </button>
               {isAnalyzing ? (
                 <button
                   type="button"

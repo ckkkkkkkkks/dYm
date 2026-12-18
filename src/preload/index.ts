@@ -536,6 +536,7 @@ const localVideosAPI = {
   batchSetRating: (ids: number[], rating: string): Promise<number> =>
     ipcRenderer.invoke('localVideos:batchSetRating', ids, rating),
   openFolder: (id: number): Promise<void> => ipcRenderer.invoke('localVideos:openFolder', id),
+  openExternal: (id: number): Promise<void> => ipcRenderer.invoke('localVideos:openExternal', id),
   analyze: (ids: number[], providerId?: string | null): Promise<{ started: number }> =>
     ipcRenderer.invoke('localVideos:analyze', ids, providerId),
   stopAnalysis: (): Promise<void> => ipcRenderer.invoke('localVideos:stopAnalysis'),
