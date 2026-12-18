@@ -161,6 +161,45 @@ function getManagedExcludedRoots(): string[] {
   return roots
 }
 
+const IGNORED_DIR_NAMES = new Set([
+  '$recycle.bin',
+  'recycler',
+  'recycled',
+  'system volume information',
+  'config.msi',
+  'msocache',
+  '.trashes',
+  '.trash',
+  'lost+found',
+  'node_modules'
+])
+
+function isIgnoredDirName(name: string): boolean {
+  const lower = name.toLowerCase()
+  return (
+    lower.startsWith('.') ||
+    lower.startsWith('.trash-') ||
+    IGNORED_DIR_NAMES.has(lower)
+  )
+}
+
+function isTrashOrSystemPath(filePath: string): boolean {
+  const segments = filePath.split(/[\\/]+/).filter(Boolean)
+  return segments.some((seg) => {
+    const lower = seg.toLowerCase()
+    return lower.startsWith('.trash-') || IGNORED_DIR_NAMES.has(lower)
+  })
+}
+
+function purgeRecycleBinRows(): number {
+  const trashIds = listLocalVideoRows()
+    .filter((row) => isTrashOrSystemPath(row.file_path) || isTrashOrSystemPath(row.folder))
+    .map((row) => row.id)
+  if (trashIds.length === 0) return 0
+  deleteLocalVideoRows(trashIds)
+  return trashIds.length
+}
+
 function isInsideExcludedRoot(absPath: string, excludedRoots: string[]): boolean {
   const lower = absPath.toLowerCase()
   return excludedRoots.some((root) => lower === root || lower.startsWith(root + sep))
@@ -175,6 +214,7 @@ function collectVideoFilesFromPaths(rawPaths: string[]): string[] {
     if (depth > 8) return
     const abs = resolve(target)
     if (seen.has(abs) || !existsSync(abs)) return
+    if (isTrashOrSystemPath(abs)) return
     if (skipManaged && isInsideExcludedRoot(abs, excludedRoots)) return
     let st: Stats
     try {
@@ -198,7 +238,7 @@ function collectVideoFilesFromPaths(rawPaths: string[]): string[] {
       return
     }
     for (const entry of entries) {
-      if (entry.name.startsWith('.') || entry.name === 'node_modules') continue
+      if (isIgnoredDirName(entry.name)) continue
       walk(join(abs, entry.name), depth + 1, true)
     }
   }
@@ -498,9 +538,14 @@ export async function importLocalVideoPaths(rawPaths: string[]): Promise<LocalVi
 }
 
 export async function syncLocalVideoFolders(): Promise<LocalVideoSyncResult> {
+  // 先清掉以前误扫进来的回收站（$RECYCLE.BIN 等）幽灵记录
+  purgeRecycleBinRows()
+
   const rows = listLocalVideoRows()
-  const existingDirs = rows.map((r) => r.folder).filter((d) => d && existsSync(d))
-  const savedDirs = getSavedRoots().filter((d) => existsSync(d))
+  const existingDirs = rows
+    .map((r) => r.folder)
+    .filter((d) => d && !isTrashOrSystemPath(d) && existsSync(d))
+  const savedDirs = getSavedRoots().filter((d) => !isTrashOrSystemPath(d) && existsSync(d))
   const scanRoots = compactRoots([...savedDirs, ...existingDirs])
 
   const files = scanRoots.length > 0 ? collectVideoFilesFromPaths(scanRoots) : []
@@ -829,6 +874,7 @@ export function stopLocalVideoAnalysis(): void {
 
 export function initLocalVideosService(): void {
   resetStaleLocalVideoAnalysis()
+  purgeRecycleBinRows()
   // 上次中途退出时还没来得及生成封面或指纹的条目，启动后在后台逐个补齐
   const missing = listLocalVideoRows()
     .filter((row) => existsSync(row.file_path) && (!row.cover_path || !row.file_hash))

@@ -53,7 +53,12 @@ import {
 import { RatingBadge, RatingPicker } from '@/components/common/RatingBadge'
 import { formatBytes, formatMillisTime } from '@/lib/format'
 import { toMediaSrc } from '@/lib/utils'
-import { buildFolderTree, findFolderTrail, type FolderTreeNode } from './folder-tree'
+import {
+  buildFolderTree,
+  findFolderTrail,
+  type FolderSortMode,
+  type FolderTreeNode
+} from './folder-tree'
 import { ANALYSIS_STAGE_LABELS, type AnalysisStage } from '@shared/analysis'
 import {
   RATING_BADGE_CLASSES,
@@ -103,6 +108,10 @@ export default function LocalVideosPage(): React.JSX.Element {
   const [analysisFilter, setAnalysisFilter] = useState<AnalysisFilter>('all')
   const [selectedFolder, setSelectedFolder] = useState<string>('')
   const [folderViewMode, setFolderViewMode] = useState<'folders' | 'flat'>('folders')
+  const [folderSortMode, setFolderSortMode] = useState<FolderSortMode>(() => {
+    const saved = localStorage.getItem('local_videos_folder_sort')
+    return saved === 'count_desc' || saved === 'count_asc' ? saved : 'name'
+  })
   const [showFolderSidebar, setShowFolderSidebar] = useState(true)
   const [expandedTreePaths, setExpandedTreePaths] = useState<Set<string>>(new Set())
   const [stageMap, setStageMap] = useState<Record<number, string>>({})
@@ -223,7 +232,15 @@ export default function LocalVideosPage(): React.JSX.Element {
     [search, ratingFilter, analysisFilter]
   )
 
-  const folderTree = useMemo(() => buildFolderTree(videos), [videos])
+  const folderTree = useMemo(
+    () => buildFolderTree(videos, folderSortMode),
+    [videos, folderSortMode]
+  )
+
+  const handleChangeFolderSort = (mode: FolderSortMode): void => {
+    setFolderSortMode(mode)
+    localStorage.setItem('local_videos_folder_sort', mode)
+  }
 
   const folderTrail = useMemo(() => {
     if (!selectedFolder) return []
@@ -919,6 +936,28 @@ export default function LocalVideosPage(): React.JSX.Element {
 
           {folderTree.roots.length > 0 && (
             <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-0.5 rounded-[7px] bg-[var(--surface-muted)] p-0.5 text-xs">
+                {(
+                  [
+                    { value: 'name', label: '按名称' },
+                    { value: 'count_desc', label: '视频数多→少' },
+                    { value: 'count_asc', label: '视频数少→多' }
+                  ] as { value: FolderSortMode; label: string }[]
+                ).map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => handleChangeFolderSort(opt.value)}
+                    className={`h-7 rounded-[5px] px-2 text-xs transition-colors ${
+                      folderSortMode === opt.value
+                        ? 'bg-white font-semibold text-[var(--text-primary)] shadow-sm'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
               <button
                 type="button"
                 onClick={() => setShowFolderSidebar((v) => !v)}

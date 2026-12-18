@@ -58,10 +58,26 @@ function isDriveOnly(name: string): boolean {
   return /^[A-Za-z]:$/.test(name)
 }
 
-function finalizeNode(raw: RawNode): FolderTreeNode {
+export type FolderSortMode = 'name' | 'count_desc' | 'count_asc'
+
+function compareFolderNodes(
+  a: FolderTreeNode,
+  b: FolderTreeNode,
+  sortMode: FolderSortMode
+): number {
+  if (sortMode === 'count_desc' && b.totalCount !== a.totalCount) {
+    return b.totalCount - a.totalCount
+  }
+  if (sortMode === 'count_asc' && a.totalCount !== b.totalCount) {
+    return a.totalCount - b.totalCount
+  }
+  return a.name.localeCompare(b.name, 'zh-CN', { numeric: true })
+}
+
+function finalizeNode(raw: RawNode, sortMode: FolderSortMode): FolderTreeNode {
   const finalizedChildren = Array.from(raw.children.values())
-    .map(finalizeNode)
-    .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }))
+    .map((child) => finalizeNode(child, sortMode))
+    .sort((a, b) => compareFolderNodes(a, b, sortMode))
 
   // 路径压缩：如果当前目录本身没有直接视频且只有一个子目录，直接折叠掉多余的空中间层
   if (raw.directVideos.length === 0 && finalizedChildren.length === 1) {
@@ -108,7 +124,10 @@ function finalizeNode(raw: RawNode): FolderTreeNode {
  * - 自动合并没有直接视频的单一中间层目录
  * - 顶层纯盘符（如 E:）且无直接视频时，把它的子文件夹直接提升为顶层，减少无意义点击
  */
-export function buildFolderTree(videos: LocalVideoItem[]): {
+export function buildFolderTree(
+  videos: LocalVideoItem[],
+  sortMode: FolderSortMode = 'name'
+): {
   roots: FolderTreeNode[]
   looseVideos: LocalVideoItem[]
 } {
@@ -142,7 +161,7 @@ export function buildFolderTree(videos: LocalVideoItem[]): {
     currentNode?.directVideos.push(video)
   }
 
-  const rawRoots = Array.from(topMap.values()).map(finalizeNode)
+  const rawRoots = Array.from(topMap.values()).map((node) => finalizeNode(node, sortMode))
   const promoted: FolderTreeNode[] = []
   for (const node of rawRoots) {
     if (isDriveOnly(node.name) && node.directVideos.length === 0 && node.children.length > 0) {
@@ -152,7 +171,7 @@ export function buildFolderTree(videos: LocalVideoItem[]): {
     }
   }
 
-  promoted.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }))
+  promoted.sort((a, b) => compareFolderNodes(a, b, sortMode))
   return { roots: promoted, looseVideos }
 }
 
