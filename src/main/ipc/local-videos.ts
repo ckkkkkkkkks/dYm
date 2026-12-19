@@ -1,8 +1,12 @@
 import { ipcMain } from 'electron'
 import {
   analyzeLocalVideos,
+  batchAddLocalVideoTags,
   batchRateLocalVideos,
+  findDuplicateLocalVideos,
   getAnalyzingLocalVideoIds,
+  getLocalVideoDetail,
+  getLocalVideoRoots,
   importLocalVideoPaths,
   initLocalVideosService,
   listLocalVideos,
@@ -12,23 +16,36 @@ import {
   pickAndImportLocalFiles,
   pickAndImportLocalFolder,
   rateLocalVideo,
+  removeLocalVideoRoot,
   removeLocalVideos,
   renameLocalFolder,
   renameLocalVideo,
+  saveLocalVideoProgress,
+  setLocalVideoCoverAtTime,
   stopLocalVideoAnalysis,
-  syncLocalVideoFolders
+  syncLocalVideoFolders,
+  updateLocalVideoManualTags,
+  updateLocalVideoRemark
 } from '../services/local-videos'
 
 export function registerLocalVideosIpc(): void {
   initLocalVideosService()
 
   ipcMain.handle('localVideos:list', () => listLocalVideos())
+  ipcMain.handle('localVideos:getDetail', (_event, id: number) => getLocalVideoDetail(id))
   ipcMain.handle('localVideos:pickFiles', () => pickAndImportLocalFiles())
   ipcMain.handle('localVideos:pickFolder', () => pickAndImportLocalFolder())
   ipcMain.handle('localVideos:importPaths', (_event, paths: string[]) =>
     importLocalVideoPaths(Array.isArray(paths) ? paths : [])
   )
-  ipcMain.handle('localVideos:syncFolders', () => syncLocalVideoFolders())
+  ipcMain.handle('localVideos:syncFolders', (_event, singleRoot?: string) =>
+    syncLocalVideoFolders(singleRoot)
+  )
+  ipcMain.handle('localVideos:findDuplicates', () => findDuplicateLocalVideos())
+  ipcMain.handle('localVideos:getRoots', () => getLocalVideoRoots())
+  ipcMain.handle('localVideos:removeRoot', (_event, rootPath: string) =>
+    removeLocalVideoRoot(rootPath)
+  )
   ipcMain.handle('localVideos:moveToFolder', (_event, ids: number[], targetDir?: string) =>
     moveLocalVideosToFolder(Array.isArray(ids) ? ids : [], targetDir)
   )
@@ -46,6 +63,21 @@ export function registerLocalVideosIpc(): void {
   )
   ipcMain.handle('localVideos:batchSetRating', (_event, ids: number[], rating: string) =>
     batchRateLocalVideos(Array.isArray(ids) ? ids : [], rating)
+  )
+  ipcMain.handle('localVideos:setManualTags', (_event, id: number, tags: string[]) =>
+    updateLocalVideoManualTags(id, Array.isArray(tags) ? tags : [])
+  )
+  ipcMain.handle('localVideos:batchAddTags', (_event, ids: number[], tags: string[]) =>
+    batchAddLocalVideoTags(Array.isArray(ids) ? ids : [], Array.isArray(tags) ? tags : [])
+  )
+  ipcMain.handle('localVideos:setRemark', (_event, id: number, remark: string) =>
+    updateLocalVideoRemark(id, typeof remark === 'string' ? remark : '')
+  )
+  ipcMain.handle('localVideos:saveProgress', (_event, id: number, seconds: number) =>
+    saveLocalVideoProgress(id, seconds)
+  )
+  ipcMain.handle('localVideos:setCoverAtTime', (_event, id: number, seconds: number) =>
+    setLocalVideoCoverAtTime(id, seconds)
   )
   ipcMain.handle('localVideos:openFolder', (_event, id: number) => openLocalVideoInFolder(id))
   ipcMain.handle('localVideos:openExternal', (_event, id: number) => openLocalVideoExternal(id))

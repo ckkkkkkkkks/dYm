@@ -28,11 +28,13 @@ import type {
 import type { PostAnalysisDetail } from '../shared/analysis'
 import type { PoolStatus } from '../shared/pool'
 import type {
+  LocalVideoDuplicateScanResult,
   LocalVideoImportResult,
   LocalVideoItem,
   LocalVideoMoveResult,
   LocalVideoProgressEvent,
   LocalVideoRenameFolderResult,
+  LocalVideoRootInfo,
   LocalVideoSyncResult
 } from '../shared/local-videos'
 
@@ -518,11 +520,19 @@ const poolAPI = {
 
 const localVideosAPI = {
   list: (): Promise<LocalVideoItem[]> => ipcRenderer.invoke('localVideos:list'),
+  getDetail: (id: number): Promise<LocalVideoItem | null> =>
+    ipcRenderer.invoke('localVideos:getDetail', id),
   pickFiles: (): Promise<LocalVideoImportResult> => ipcRenderer.invoke('localVideos:pickFiles'),
   pickFolder: (): Promise<LocalVideoImportResult> => ipcRenderer.invoke('localVideos:pickFolder'),
   importPaths: (paths: string[]): Promise<LocalVideoImportResult> =>
     ipcRenderer.invoke('localVideos:importPaths', paths),
-  syncFolders: (): Promise<LocalVideoSyncResult> => ipcRenderer.invoke('localVideos:syncFolders'),
+  syncFolders: (singleRoot?: string): Promise<LocalVideoSyncResult> =>
+    ipcRenderer.invoke('localVideos:syncFolders', singleRoot),
+  findDuplicates: (): Promise<LocalVideoDuplicateScanResult> =>
+    ipcRenderer.invoke('localVideos:findDuplicates'),
+  getRoots: (): Promise<LocalVideoRootInfo[]> => ipcRenderer.invoke('localVideos:getRoots'),
+  removeRoot: (rootPath: string): Promise<LocalVideoRootInfo[]> =>
+    ipcRenderer.invoke('localVideos:removeRoot', rootPath),
   moveToFolder: (ids: number[], targetDir?: string): Promise<LocalVideoMoveResult> =>
     ipcRenderer.invoke('localVideos:moveToFolder', ids, targetDir),
   renameVideo: (id: number, newTitle: string): Promise<LocalVideoItem> =>
@@ -535,6 +545,16 @@ const localVideosAPI = {
     ipcRenderer.invoke('localVideos:setRating', id, rating),
   batchSetRating: (ids: number[], rating: string): Promise<number> =>
     ipcRenderer.invoke('localVideos:batchSetRating', ids, rating),
+  setManualTags: (id: number, tags: string[]): Promise<LocalVideoItem | undefined> =>
+    ipcRenderer.invoke('localVideos:setManualTags', id, tags),
+  batchAddTags: (ids: number[], tags: string[]): Promise<number> =>
+    ipcRenderer.invoke('localVideos:batchAddTags', ids, tags),
+  setRemark: (id: number, remark: string): Promise<LocalVideoItem | undefined> =>
+    ipcRenderer.invoke('localVideos:setRemark', id, remark),
+  saveProgress: (id: number, seconds: number): Promise<void> =>
+    ipcRenderer.invoke('localVideos:saveProgress', id, seconds),
+  setCoverAtTime: (id: number, seconds: number): Promise<LocalVideoItem> =>
+    ipcRenderer.invoke('localVideos:setCoverAtTime', id, seconds),
   openFolder: (id: number): Promise<void> => ipcRenderer.invoke('localVideos:openFolder', id),
   openExternal: (id: number): Promise<void> => ipcRenderer.invoke('localVideos:openExternal', id),
   analyze: (ids: number[], providerId?: string | null): Promise<{ started: number }> =>

@@ -11,10 +11,14 @@ export interface DbLocalVideoRow {
   cover_path: string
   file_size: number
   file_hash: string
+  file_missing: number
   duration: number
   width: number
   height: number
   rating: string
+  manual_tags: string | null
+  remark: string | null
+  last_position: number
   analysis_status: LocalVideoAnalysisStatus
   analysis_error: string | null
   analysis_model: string | null
@@ -30,6 +34,12 @@ export interface DbLocalVideoRow {
   created_at: number
   updated_at: number
 }
+
+/** 轻量列表行（跳过大字段 analysis_content / analysis_chapters / analysis_transcript） */
+export type DbLocalVideoSummaryRow = Omit<
+  DbLocalVideoRow,
+  'analysis_content' | 'analysis_chapters' | 'analysis_transcript'
+>
 
 export interface CreateLocalVideoInput {
   file_path: string
@@ -58,6 +68,20 @@ export interface SaveLocalVideoAnalysisInput {
   height?: number
 }
 
+const SUMMARY_COLUMNS = `
+  id, file_path, title, folder, cover_path, file_size, file_hash, file_missing,
+  duration, width, height, rating, manual_tags, remark, last_position,
+  analysis_status, analysis_error, analysis_model, analysis_summary,
+  analysis_category, analysis_scene, analysis_content_level, analysis_tags,
+  analyzed_at, created_at, updated_at
+`
+
+export function listLocalVideoSummaryRows(): DbLocalVideoSummaryRow[] {
+  return getDatabase()
+    .prepare(`SELECT ${SUMMARY_COLUMNS} FROM local_videos ORDER BY created_at DESC, id DESC`)
+    .all() as DbLocalVideoSummaryRow[]
+}
+
 export function listLocalVideoRows(): DbLocalVideoRow[] {
   return getDatabase()
     .prepare('SELECT * FROM local_videos ORDER BY created_at DESC, id DESC')
@@ -80,8 +104,8 @@ export function insertLocalVideo(input: CreateLocalVideoInput): DbLocalVideoRow 
   const db = getDatabase()
   const info = db
     .prepare(
-      `INSERT INTO local_videos (file_path, title, folder, cover_path, file_size, file_hash, duration, width, height)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO local_videos (file_path, title, folder, cover_path, file_size, file_hash, file_missing, duration, width, height)
+       VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`
     )
     .run(
       input.file_path,
@@ -107,6 +131,7 @@ export function relocateLocalVideo(
        SET file_path = ?,
            title = ?,
            folder = ?,
+           file_missing = 0,
            file_size = CASE WHEN ? > 0 THEN ? ELSE file_size END,
            file_hash = CASE WHEN ? != '' THEN ? ELSE file_hash END,
            updated_at = strftime('%s', 'now')
@@ -134,6 +159,7 @@ export function updateLocalVideoMeta(
     height?: number
     file_size?: number
     file_hash?: string
+    file_missing?: boolean
   }
 ): void {
   const fields: string[] = []
@@ -162,12 +188,29 @@ export function updateLocalVideoMeta(
     fields.push('file_hash = ?')
     values.push(patch.file_hash)
   }
+  if (patch.file_missing !== undefined) {
+    fields.push('file_missing = ?')
+    values.push(patch.file_missing ? 1 : 0)
+  }
   if (!fields.length) return
   fields.push("updated_at = strftime('%s', 'now')")
   values.push(id)
   getDatabase()
     .prepare(`UPDATE local_videos SET ${fields.join(', ')} WHERE id = ?`)
     .run(...values)
+}
+
+export function batchUpdateLocalVideoMissingFlags(
+  missingIds: number[],
+  presentIds: number[]
+): void {
+  const db = getDatabase()
+  const run = db.transaction(() => {
+    const stmt = db.prepare('UPDATE local_videos SET file_missing = ? WHERE id = ?')
+    for (const id of missingIds) stmt.run(1, id)
+    for (const id of presentIds) stmt.run(0, id)
+  })
+  run()
 }
 
 export function setLocalVideoRating(id: number, rating: string): DbLocalVideoRow | undefined {
@@ -190,6 +233,72 @@ export function batchSetLocalVideoRating(ids: number[], rating: string): number 
     )
     .run(normalized, ...ids)
   return info.changes
+}
+
+function cleanTags(tags: string[]): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const raw of tags) {
+    const t = String(raw || '').trim()
+    if (!t || seen.has(t)) continue
+    seen.add(t)
+    out.push(t)
+  }
+  return out
+}
+
+export function setLocalVideoManualTags(id: number, tags: string[]): DbLocalVideoRow | undefined {
+  const cleaned = cleanTags(tags)
+  getDatabase()
+    .prepare(
+      "UPDATE local_videos SET manual_tags = ?, updated_at = strftime('%s', 'now') WHERE id = ?"
+    )
+    .run(JSON.stringify(cleaned), id)
+  return getLocalVideoRowById(id)
+}
+
+export function batchAddLocalVideoManualTags(ids: number[], addTags: string[]): number {
+  const toAdd = cleanTags(addTags)
+  if (!ids.length || !toAdd.length) return 0
+  const db = getDatabase()
+  const selectStmt = db.prepare('SELECT id, manual_tags FROM local_videos WHERE id = ?')
+  const updateStmt = db.prepare(
+    "UPDATE local_videos SET manual_tags = ?, updated_at = strftime('%s', 'now') WHERE id = ?"
+  )
+  let changed = 0
+  const run = db.transaction(() => {
+    for (const id of ids) {
+      const row = selectStmt.get(id) as { id: number; manual_tags: string | null } | undefined
+      if (!row) continue
+      let existing: string[] = []
+      try {
+        existing = row.manual_tags ? (JSON.parse(row.manual_tags) as string[]) : []
+      } catch {
+        existing = []
+      }
+      const merged = cleanTags([...existing, ...toAdd])
+      updateStmt.run(JSON.stringify(merged), id)
+      changed++
+    }
+  })
+  run()
+  return changed
+}
+
+export function setLocalVideoRemark(id: number, remark: string): DbLocalVideoRow | undefined {
+  getDatabase()
+    .prepare(
+      "UPDATE local_videos SET remark = ?, updated_at = strftime('%s', 'now') WHERE id = ?"
+    )
+    .run(remark.trim(), id)
+  return getLocalVideoRowById(id)
+}
+
+export function setLocalVideoLastPosition(id: number, seconds: number): void {
+  const normalized = Number.isFinite(seconds) && seconds > 0 ? seconds : 0
+  getDatabase()
+    .prepare('UPDATE local_videos SET last_position = ? WHERE id = ?')
+    .run(normalized, id)
 }
 
 export function setLocalVideoAnalysisStatus(
@@ -270,7 +379,7 @@ export function deleteLocalVideoRows(ids: number[]): DbLocalVideoRow[] {
 /** 文件夹重命名后，把该目录及其所有子目录下记录的 folder 和 file_path 原子批量替换成新前缀 */
 export function renameLocalFolderRows(oldPath: string, newPath: string, sepChar: string): number {
   const db = getDatabase()
-  const rows = listLocalVideoRows()
+  const rows = listLocalVideoSummaryRows()
   const oldLower = oldPath.toLowerCase()
   const prefixLower = oldLower + sepChar.toLowerCase()
 

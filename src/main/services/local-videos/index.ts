@@ -14,22 +14,29 @@ import {
 import { copyFile, rename, rm, unlink } from 'fs/promises'
 import { basename, dirname, extname, join, parse, resolve, sep } from 'path'
 import {
+  batchAddLocalVideoManualTags,
   batchSetLocalVideoRating,
+  batchUpdateLocalVideoMissingFlags,
   deleteLocalVideoRows,
   getLocalVideoRowById,
   getLocalVideoRowByPath,
   getSetting,
   insertLocalVideo,
   listLocalVideoRows,
+  listLocalVideoSummaryRows,
   relocateLocalVideo,
   renameLocalFolderRows,
   resetStaleLocalVideoAnalysis,
   saveLocalVideoAnalysis,
   setLocalVideoAnalysisStatus,
+  setLocalVideoLastPosition,
+  setLocalVideoManualTags,
   setLocalVideoRating,
+  setLocalVideoRemark,
   setSetting,
   updateLocalVideoMeta,
-  type DbLocalVideoRow
+  type DbLocalVideoRow,
+  type DbLocalVideoSummaryRow
 } from '../../database'
 import { getDownloadPath, toUrlPath } from '../media'
 import { getLiveOutputPath } from '../live/recorder'
@@ -59,11 +66,14 @@ import type {
   VideoAnalysis
 } from '../../../shared/analysis'
 import type {
+  LocalVideoDuplicateGroup,
+  LocalVideoDuplicateScanResult,
   LocalVideoImportResult,
   LocalVideoItem,
   LocalVideoMoveResult,
   LocalVideoProgressEvent,
   LocalVideoRenameFolderResult,
+  LocalVideoRootInfo,
   LocalVideoSyncResult
 } from '../../../shared/local-videos'
 
@@ -105,7 +115,48 @@ function safeParseJson<T>(raw: string | null, fallback: T): T {
   }
 }
 
-export function toLocalVideoItem(row: DbLocalVideoRow): LocalVideoItem {
+/** 轻量列表转换：不做任何磁盘 existsSync，也不解析章节/字幕大 JSON，8000+ 视频毫秒级返回 */
+export function toLocalVideoSummaryItem(row: DbLocalVideoSummaryRow): LocalVideoItem {
+  return {
+    id: row.id,
+    file_path: row.file_path,
+    file_url_path: toUrlPath(row.file_path),
+    title: row.title,
+    folder: row.folder,
+    cover_path: row.cover_path,
+    cover_url_path: row.cover_path ? toUrlPath(row.cover_path) : '',
+    file_size: row.file_size,
+    file_hash: row.file_hash || '',
+    file_missing: row.file_missing === 1,
+    duration: row.duration,
+    width: row.width,
+    height: row.height,
+    rating: row.rating,
+    manual_tags: safeParseJson<string[]>(row.manual_tags, []),
+    remark: row.remark || '',
+    last_position: row.last_position || 0,
+    analysis_status: activeIds.has(row.id) ? 'analyzing' : row.analysis_status,
+    analysis_error: row.analysis_error,
+    analysis_model: row.analysis_model,
+    analysis_summary: row.analysis_summary,
+    analysis_content: null,
+    analysis_category: row.analysis_category,
+    analysis_scene: row.analysis_scene,
+    analysis_content_level: row.analysis_content_level,
+    analysis_tags: safeParseJson<string[]>(row.analysis_tags, []),
+    analysis_chapters: [],
+    analysis_transcript: [],
+    analyzed_at: row.analyzed_at,
+    created_at: row.created_at,
+    updated_at: row.updated_at
+  }
+}
+
+export function toLocalVideoItem(row: DbLocalVideoRow, coverVersion?: number): LocalVideoItem {
+  const missing = !existsSync(row.file_path)
+  if (missing !== (row.file_missing === 1)) {
+    updateLocalVideoMeta(row.id, { file_missing: missing })
+  }
   return {
     id: row.id,
     file_path: row.file_path,
@@ -114,13 +165,17 @@ export function toLocalVideoItem(row: DbLocalVideoRow): LocalVideoItem {
     folder: row.folder,
     cover_path: row.cover_path,
     cover_url_path: row.cover_path && existsSync(row.cover_path) ? toUrlPath(row.cover_path) : '',
+    cover_version: coverVersion,
     file_size: row.file_size,
     file_hash: row.file_hash || '',
-    file_missing: !existsSync(row.file_path),
+    file_missing: missing,
     duration: row.duration,
     width: row.width,
     height: row.height,
     rating: row.rating,
+    manual_tags: safeParseJson<string[]>(row.manual_tags, []),
+    remark: row.remark || '',
+    last_position: row.last_position || 0,
     analysis_status: activeIds.has(row.id) ? 'analyzing' : row.analysis_status,
     analysis_error: row.analysis_error,
     analysis_model: row.analysis_model,
@@ -254,10 +309,16 @@ function collectVideoFilesFromPaths(rawPaths: string[]): string[] {
   return result
 }
 
-async function generateCoverThumbnail(videoPath: string): Promise<string> {
+async function generateCoverThumbnail(
+  videoPath: string,
+  explicitSeconds?: number
+): Promise<string> {
   const hash = createHash('sha1').update(videoPath).digest('hex').slice(0, 16)
   const outPath = join(coversDir(), `${hash}.jpg`)
-  const seconds = getVideoCoverFrameSeconds()
+  const seconds =
+    explicitSeconds !== undefined && Number.isFinite(explicitSeconds) && explicitSeconds >= 0
+      ? explicitSeconds
+      : getVideoCoverFrameSeconds()
 
   const tryExtract = async (sec: number): Promise<boolean> => {
     const args = [
@@ -510,7 +571,12 @@ function ingestDiscoveredFiles(files: string[]): {
 }
 
 export function listLocalVideos(): LocalVideoItem[] {
-  return listLocalVideoRows().map(toLocalVideoItem)
+  return listLocalVideoSummaryRows().map(toLocalVideoSummaryItem)
+}
+
+export function getLocalVideoDetail(id: number): LocalVideoItem | null {
+  const row = getLocalVideoRowById(id)
+  return row ? toLocalVideoItem(row) : null
 }
 
 export async function importLocalVideoPaths(rawPaths: string[]): Promise<LocalVideoImportResult> {
@@ -537,16 +603,24 @@ export async function importLocalVideoPaths(rawPaths: string[]): Promise<LocalVi
   return { imported, moved, skipped, total: files.length }
 }
 
-export async function syncLocalVideoFolders(): Promise<LocalVideoSyncResult> {
+export async function syncLocalVideoFolders(
+  singleRoot?: string
+): Promise<LocalVideoSyncResult> {
   // 先清掉以前误扫进来的回收站（$RECYCLE.BIN 等）幽灵记录
   purgeRecycleBinRows()
 
-  const rows = listLocalVideoRows()
-  const existingDirs = rows
-    .map((r) => r.folder)
-    .filter((d) => d && !isTrashOrSystemPath(d) && existsSync(d))
-  const savedDirs = getSavedRoots().filter((d) => !isTrashOrSystemPath(d) && existsSync(d))
-  const scanRoots = compactRoots([...savedDirs, ...existingDirs])
+  let scanRoots: string[]
+  if (singleRoot && singleRoot.trim()) {
+    const abs = resolve(singleRoot.trim())
+    scanRoots = !isTrashOrSystemPath(abs) && existsSync(abs) ? [abs] : []
+  } else {
+    const rows = listLocalVideoSummaryRows()
+    const existingDirs = rows
+      .map((r) => r.folder)
+      .filter((d) => d && !isTrashOrSystemPath(d) && existsSync(d))
+    const savedDirs = getSavedRoots().filter((d) => !isTrashOrSystemPath(d) && existsSync(d))
+    scanRoots = compactRoots([...savedDirs, ...existingDirs])
+  }
 
   const files = scanRoots.length > 0 ? collectVideoFilesFromPaths(scanRoots) : []
   const { imported: added, moved, insertedIds } = ingestDiscoveredFiles(files)
@@ -555,19 +629,166 @@ export async function syncLocalVideoFolders(): Promise<LocalVideoSyncResult> {
     enqueueMetaExtraction(insertedIds)
   }
 
-  // 统计同步后仍然缺失原文件的记录数（不静默删除，防止外置硬盘未挂载时丢数据）
-  const afterRows = listLocalVideoRows()
-  const missing = afterRows.filter((r) => !existsSync(r.file_path)).length
+  // 批量刷新 file_missing 标记入库（单次 existsSync 遍历，不静默删除，防止外置硬盘未挂载时丢数据）
+  const afterRows = listLocalVideoSummaryRows()
+  const missingIds: number[] = []
+  const presentIds: number[] = []
+  const needMeta: number[] = []
+  let missing = 0
+  for (const r of afterRows) {
+    const exists = existsSync(r.file_path)
+    if (!exists) {
+      missing++
+      if (r.file_missing !== 1) missingIds.push(r.id)
+    } else {
+      if (r.file_missing !== 0) presentIds.push(r.id)
+      if (!r.file_hash || !r.cover_path) needMeta.push(r.id)
+    }
+  }
+  if (missingIds.length > 0 || presentIds.length > 0) {
+    batchUpdateLocalVideoMissingFlags(missingIds, presentIds)
+  }
 
-  // 为老记录后台补齐 file_hash，下次移动/重命名即可精准无损识别
-  const needMeta = afterRows
-    .filter((r) => existsSync(r.file_path) && (!r.file_hash || !r.cover_path))
-    .map((r) => r.id)
+  // 为老记录后台补齐 file_hash / 封面，下次移动/重命名/去重即可精准识别
   if (needMeta.length > 0) {
     enqueueMetaExtraction(needMeta)
   }
 
   return { scannedRoots: scanRoots.length, moved, added, missing }
+}
+
+/**
+ * 查找重复视频：按「文件大小 + 快速指纹」精准分组。
+ * 对尚未写入 file_hash 但 file_size 相同的老记录自动即时补算指纹，确保 8000+ 库零漏检。
+ */
+export function findDuplicateLocalVideos(): LocalVideoDuplicateScanResult {
+  const rows = listLocalVideoSummaryRows()
+
+  // 1) 按 file_size 粗分组，只有同大小的候选才需要补算缺失的 file_hash（极快）
+  const bySize = new Map<number, DbLocalVideoSummaryRow[]>()
+  for (const row of rows) {
+    if (row.file_size <= 0 || row.file_missing === 1) continue
+    const arr = bySize.get(row.file_size)
+    if (arr) arr.push(row)
+    else bySize.set(row.file_size, [row])
+  }
+
+  const byKey = new Map<string, LocalVideoItem[]>()
+  for (const [size, sameSizeRows] of bySize.entries()) {
+    if (sameSizeRows.length < 2) continue
+    for (const row of sameSizeRows) {
+      if (!existsSync(row.file_path)) {
+        updateLocalVideoMeta(row.id, { file_missing: true })
+        continue
+      }
+      let hash = row.file_hash
+      if (!hash) {
+        hash = computeFileFingerprint(row.file_path, size)
+        if (hash) {
+          updateLocalVideoMeta(row.id, { file_hash: hash })
+          row.file_hash = hash
+        }
+      }
+      if (!hash) continue
+      const key = `${size}:${hash}`
+      const item = toLocalVideoSummaryItem(row)
+      const list = byKey.get(key)
+      if (list) list.push(item)
+      else byKey.set(key, [item])
+    }
+  }
+
+  const groups: LocalVideoDuplicateGroup[] = []
+  let totalDuplicateFiles = 0
+  let totalReclaimableBytes = 0
+
+  for (const [key, items] of byKey.entries()) {
+    if (items.length < 2) continue
+    // 优先把「最值得保留」的排在首位：已手动评级 > 已 AI 分析 > 有备注/标签 > 路径更短
+    items.sort((a, b) => {
+      const score = (x: LocalVideoItem): number =>
+        (x.rating ? 100 : 0) +
+        (x.analysis_status === 'done' ? 50 : 0) +
+        (x.manual_tags.length > 0 || x.remark ? 20 : 0)
+      const diff = score(b) - score(a)
+      if (diff !== 0) return diff
+      return a.file_path.length - b.file_path.length
+    })
+    const fileSize = items[0].file_size
+    const reclaimableBytes = fileSize * (items.length - 1)
+    groups.push({
+      key,
+      file_hash: items[0].file_hash,
+      file_size: fileSize,
+      reclaimableBytes,
+      items
+    })
+    totalDuplicateFiles += items.length - 1
+    totalReclaimableBytes += reclaimableBytes
+  }
+
+  groups.sort((a, b) => b.reclaimableBytes - a.reclaimableBytes)
+  return { groups, totalDuplicateFiles, totalReclaimableBytes }
+}
+
+/** 将视频当前播放时间点的画面截取并设为该视频封面 */
+export async function setLocalVideoCoverAtTime(
+  id: number,
+  seconds: number
+): Promise<LocalVideoItem> {
+  const row = getLocalVideoRowById(id)
+  if (!row) throw new Error('本地视频记录不存在')
+  if (!existsSync(row.file_path)) throw new Error(`原视频文件不存在：${row.file_path}`)
+  const safeSec = Number.isFinite(seconds) && seconds >= 0 ? seconds : 0
+  const coverPath = await generateCoverThumbnail(row.file_path, safeSec)
+  if (!coverPath) throw new Error('截取当前画面失败，请重试或换一个时间点')
+  updateLocalVideoMeta(row.id, { cover_path: coverPath })
+  const fresh = getLocalVideoRowById(id)!
+  return toLocalVideoItem(fresh, Date.now())
+}
+
+export function updateLocalVideoManualTags(id: number, tags: string[]): LocalVideoItem | undefined {
+  const row = setLocalVideoManualTags(id, tags)
+  return row ? toLocalVideoItem(row) : undefined
+}
+
+export function batchAddLocalVideoTags(ids: number[], tags: string[]): number {
+  return batchAddLocalVideoManualTags(ids, tags)
+}
+
+export function updateLocalVideoRemark(id: number, remark: string): LocalVideoItem | undefined {
+  const row = setLocalVideoRemark(id, remark)
+  return row ? toLocalVideoItem(row) : undefined
+}
+
+export function saveLocalVideoProgress(id: number, seconds: number): void {
+  setLocalVideoLastPosition(id, seconds)
+}
+
+export function getLocalVideoRoots(): LocalVideoRootInfo[] {
+  const saved = getSavedRoots().filter((p) => !isTrashOrSystemPath(p))
+  const rows = listLocalVideoSummaryRows()
+  return saved.map((rootPath) => {
+    const lower = resolve(rootPath).toLowerCase()
+    const prefix = lower + sep
+    let videoCount = 0
+    for (const r of rows) {
+      const fl = r.folder.toLowerCase()
+      if (fl === lower || fl.startsWith(prefix)) videoCount++
+    }
+    return {
+      path: rootPath,
+      exists: existsSync(rootPath),
+      videoCount
+    }
+  })
+}
+
+export function removeLocalVideoRoot(rootPath: string): LocalVideoRootInfo[] {
+  const targetLower = resolve(rootPath).toLowerCase()
+  const remaining = getSavedRoots().filter((p) => resolve(p).toLowerCase() !== targetLower)
+  setSetting(LOCAL_VIDEO_ROOTS_KEY, JSON.stringify(remaining))
+  return getLocalVideoRoots()
 }
 
 function uniqueDestPath(targetDir: string, originalFilePath: string): string {

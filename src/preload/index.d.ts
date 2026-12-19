@@ -18,11 +18,13 @@ import type {
 import type { PostAnalysisDetail } from '../shared/analysis'
 import type { PoolStatus } from '../shared/pool'
 import type {
+  LocalVideoDuplicateScanResult,
   LocalVideoImportResult,
   LocalVideoItem,
   LocalVideoMoveResult,
   LocalVideoProgressEvent,
   LocalVideoRenameFolderResult,
+  LocalVideoRootInfo,
   LocalVideoSyncResult
 } from '../shared/local-videos'
 import type { RatingFilter } from '../shared/rating'
@@ -910,16 +912,25 @@ declare global {
 
   interface LocalVideosAPI {
     list: () => Promise<LocalVideoItem[]>
+    getDetail: (id: number) => Promise<LocalVideoItem | null>
     pickFiles: () => Promise<LocalVideoImportResult>
     pickFolder: () => Promise<LocalVideoImportResult>
     importPaths: (paths: string[]) => Promise<LocalVideoImportResult>
-    syncFolders: () => Promise<LocalVideoSyncResult>
+    syncFolders: (singleRoot?: string) => Promise<LocalVideoSyncResult>
+    findDuplicates: () => Promise<LocalVideoDuplicateScanResult>
+    getRoots: () => Promise<LocalVideoRootInfo[]>
+    removeRoot: (rootPath: string) => Promise<LocalVideoRootInfo[]>
     moveToFolder: (ids: number[], targetDir?: string) => Promise<LocalVideoMoveResult>
     renameVideo: (id: number, newTitle: string) => Promise<LocalVideoItem>
     renameFolder: (folderPath: string, newName: string) => Promise<LocalVideoRenameFolderResult>
     remove: (ids: number[], deleteDiskFiles?: boolean) => Promise<number>
     setRating: (id: number, rating: string) => Promise<LocalVideoItem | undefined>
     batchSetRating: (ids: number[], rating: string) => Promise<number>
+    setManualTags: (id: number, tags: string[]) => Promise<LocalVideoItem | undefined>
+    batchAddTags: (ids: number[], tags: string[]) => Promise<number>
+    setRemark: (id: number, remark: string) => Promise<LocalVideoItem | undefined>
+    saveProgress: (id: number, seconds: number) => Promise<void>
+    setCoverAtTime: (id: number, seconds: number) => Promise<LocalVideoItem>
     openFolder: (id: number) => Promise<void>
     openExternal: (id: number) => Promise<void>
     analyze: (ids: number[], providerId?: string | null) => Promise<{ started: number }>

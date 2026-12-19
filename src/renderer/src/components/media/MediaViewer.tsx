@@ -92,6 +92,9 @@ export function MediaViewer({
   const [rate, setRate] = useState(1)
   const [rateMenuOpen, setRateMenuOpen] = useState(false)
   const [loop, setLoop] = useState(false)
+  const [autoNext, setAutoNext] = useState(
+    () => localStorage.getItem('player_auto_next') === '1'
+  )
   const [boosted, setBoosted] = useState(false)
   const [confirmDeleteImage, setConfirmDeleteImage] = useState(false)
   const [deletingImage, setDeletingImage] = useState(false)
@@ -725,6 +728,11 @@ export function MediaViewer({
                   playsInline
                   onPlay={() => setPlaying(true)}
                   onPause={() => setPlaying(false)}
+                  onEnded={() => {
+                    if (!loop && autoNext && postPosition >= 0 && allPosts.length > 1) {
+                      selectAdjacentPost(1)
+                    }
+                  }}
                   onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
                   onDurationChange={(e) => setDuration(e.currentTarget.duration)}
                   onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
@@ -909,7 +917,34 @@ export function MediaViewer({
                   )}
                 </div>
                 <button
-                  onClick={() => setLoop((v) => !v)}
+                  type="button"
+                  onClick={() => {
+                    const next = !autoNext
+                    setAutoNext(next)
+                    localStorage.setItem('player_auto_next', next ? '1' : '0')
+                    if (next) setLoop(false)
+                  }}
+                  className={`flex h-[26px] items-center gap-1 rounded-[5px] border px-2 text-xs transition-colors ${
+                    autoNext
+                      ? 'border-[var(--accent)] bg-[var(--accent)]/25 font-medium text-white'
+                      : 'border-white/25 bg-white/10 text-white/75 hover:text-white'
+                  }`}
+                  title="播完当前视频后自动播放下一个"
+                >
+                  <SkipForward size={13} />
+                  自动连播
+                </button>
+                <button
+                  onClick={() =>
+                    setLoop((v) => {
+                      const next = !v
+                      if (next) {
+                        setAutoNext(false)
+                        localStorage.setItem('player_auto_next', '0')
+                      }
+                      return next
+                    })
+                  }
                   className={`transition-colors ${loop ? 'text-[var(--accent)]' : 'text-white/70 hover:text-white'}`}
                   title="循环播放"
                 >

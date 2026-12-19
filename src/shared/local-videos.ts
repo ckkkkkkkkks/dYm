@@ -12,14 +12,20 @@ export interface LocalVideoItem {
   cover_path: string
   /** 供 local://file/ 协议直接加载的封面 URL 路径 */
   cover_url_path: string
+  /** 封面版本号（重设封面后递增，强制浏览器刷新缩略图） */
+  cover_version?: number
   file_size: number
   file_hash: string
-  /** 磁盘上原文件当前是否已丢失/不可访问 */
+  /** 磁盘上原文件当前是否已丢失/不可访问（由同步目录或操作探测更新） */
   file_missing: boolean
   duration: number
   width: number
   height: number
   rating: string
+  manual_tags: string[]
+  remark: string
+  /** 上次播放进度（秒），长视频续播用 */
+  last_position: number
   analysis_status: LocalVideoAnalysisStatus
   analysis_error: string | null
   analysis_model: string | null
@@ -29,6 +35,7 @@ export interface LocalVideoItem {
   analysis_scene: string | null
   analysis_content_level: number | null
   analysis_tags: string[]
+  /** 列表接口返回空数组以降低 8000+ 规模内存与传输开销，点开播放详情按需加载 */
   analysis_chapters: AnalysisChapter[]
   analysis_transcript: TranscriptSegment[]
   analyzed_at: number | null
@@ -63,6 +70,26 @@ export interface LocalVideoRenameFolderResult {
   oldPath: string
   newPath: string
   updated: number
+}
+
+export interface LocalVideoDuplicateGroup {
+  key: string
+  file_hash: string
+  file_size: number
+  reclaimableBytes: number
+  items: LocalVideoItem[]
+}
+
+export interface LocalVideoDuplicateScanResult {
+  groups: LocalVideoDuplicateGroup[]
+  totalDuplicateFiles: number
+  totalReclaimableBytes: number
+}
+
+export interface LocalVideoRootInfo {
+  path: string
+  exists: boolean
+  videoCount: number
 }
 
 export interface LocalVideoProgressEvent {
