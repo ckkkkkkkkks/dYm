@@ -37,6 +37,12 @@ import type {
   LocalVideoRootInfo,
   LocalVideoSyncResult
 } from '../shared/local-videos'
+import type {
+  BackupConfig,
+  BackupDatabaseResult,
+  MetadataExportResult,
+  MetadataImportResult
+} from '../shared/backup'
 
 const dbAPI = {
   execute: (sql: string, params?: unknown[]): Promise<unknown> =>
@@ -87,6 +93,11 @@ const userAPI = {
     ipcRenderer.invoke('user:add', url, options),
   delete: (id: number, deleteFiles?: boolean): Promise<void> =>
     ipcRenderer.invoke('user:delete', id, deleteFiles),
+  batchDelete: (
+    ids: number[],
+    deleteFiles?: boolean
+  ): Promise<{ deleted: number; failed: number }> =>
+    ipcRenderer.invoke('user:batchDelete', ids, deleteFiles),
   refresh: (id: number): Promise<DbUser> => ipcRenderer.invoke('user:refresh', id),
   batchRefresh: (
     users: { id: number; homepage_url: string; nickname: string }[]
@@ -147,6 +158,11 @@ const syncAPI = {
   isRunning: (userId: number): Promise<boolean> => ipcRenderer.invoke('sync:isRunning', userId),
   getAnySyncing: (): Promise<number | null> => ipcRenderer.invoke('sync:getAnySyncing'),
   getAllSyncing: (): Promise<number[]> => ipcRenderer.invoke('sync:getAllSyncing'),
+  enqueueBatch: (
+    userIds: number[]
+  ): Promise<{ enqueued: number; skipped: number; pending: number }> =>
+    ipcRenderer.invoke('sync:enqueueBatch', userIds),
+  getQueueSize: (): Promise<number> => ipcRenderer.invoke('sync:getQueueSize'),
   validateCron: (expression: string): Promise<boolean> =>
     ipcRenderer.invoke('sync:validateCron', expression),
   updateUserSchedule: (userId: number): Promise<void> =>
@@ -186,6 +202,7 @@ const liveAPI = {
     ipcRenderer.invoke('live:preparePlayback', id),
   getDanmaku: (id: number): Promise<DanmakuLine[]> => ipcRenderer.invoke('live:getDanmaku', id),
   openPlayer: (id: number): Promise<void> => ipcRenderer.invoke('live:openPlayer', id),
+  openExternal: (id: number): Promise<void> => ipcRenderer.invoke('live:openExternal', id),
   deleteRecord: (id: number, deleteFiles?: boolean): Promise<DeleteLiveRecordsResult> =>
     ipcRenderer.invoke('live:deleteRecord', id, deleteFiles),
   deleteRecords: (ids: number[], deleteFiles?: boolean): Promise<DeleteLiveRecordsResult> =>
@@ -216,6 +233,15 @@ const postAPI = {
     ipcRenderer.invoke('post:batchSetRating', ids, rating),
   getCoverPath: (secUid: string, folderName: string): Promise<string | null> =>
     ipcRenderer.invoke('post:getCoverPath', secUid, folderName),
+  getCoverPaths: (
+    items: { awemeId: string; secUid: string; folderName: string }[]
+  ): Promise<Record<string, string>> => ipcRenderer.invoke('post:getCoverPaths', items),
+  openExternal: (secUid: string, folderName: string, awemeType: number): Promise<void> =>
+    ipcRenderer.invoke('post:openExternal', secUid, folderName, awemeType),
+  setCoverAtTime: (postId: number, seconds: number): Promise<string> =>
+    ipcRenderer.invoke('post:setCoverAtTime', postId, seconds),
+  batchDelete: (postIds: number[]): Promise<{ deleted: number; failed: number }> =>
+    ipcRenderer.invoke('post:batchDelete', postIds),
   getMediaFiles: (
     secUid: string,
     folderName: string,
@@ -378,7 +404,16 @@ const systemAPI = {
   openDirectoryDialog: (): Promise<string | null> => ipcRenderer.invoke('dialog:openDirectory'),
   openDataDirectory: (): Promise<void> => ipcRenderer.invoke('system:openDataDirectory'),
   openInAppBrowser: (url: string, title?: string): Promise<void> =>
-    ipcRenderer.invoke('system:openInAppBrowser', url, title)
+    ipcRenderer.invoke('system:openInAppBrowser', url, title),
+  getBackupConfig: (): Promise<BackupConfig> => ipcRenderer.invoke('system:getBackupConfig'),
+  saveBackupConfig: (
+    patch: Partial<Pick<BackupConfig, 'enabled' | 'dir' | 'keep'>>
+  ): Promise<BackupConfig> => ipcRenderer.invoke('system:saveBackupConfig', patch),
+  backupDatabase: (): Promise<BackupDatabaseResult> => ipcRenderer.invoke('system:backupDatabase'),
+  runRollingBackupNow: (): Promise<{ path: string; size: number }> =>
+    ipcRenderer.invoke('system:runRollingBackupNow'),
+  exportMetadata: (): Promise<MetadataExportResult> => ipcRenderer.invoke('system:exportMetadata'),
+  importMetadata: (): Promise<MetadataImportResult> => ipcRenderer.invoke('system:importMetadata')
 }
 
 const migrationAPI = {

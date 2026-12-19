@@ -19,6 +19,7 @@ import { emitDeveloperModeChange } from '@/lib/developer-mode'
 import { StorageSettingsCard } from './StorageSettingsCard'
 import { PanelSettingsCard } from './PanelSettingsCard'
 import { PoolSettingsCard } from './PoolSettingsCard'
+import { BackupSettingsCard } from './BackupSettingsCard'
 import { ProvidersPanel } from '@/pages/analysis/ProvidersPanel'
 import { AsrProvidersPanel } from '@/pages/analysis/AsrProvidersPanel'
 import { SettingsPanel } from '@/pages/analysis/SettingsPanel'
@@ -1188,6 +1189,12 @@ export default function SystemPage() {
               </Section>
             )}
 
+            {section === 'backup' && (
+              <Section eyebrow="系统" title="数据备份与恢复">
+                <BackupSettingsCard />
+              </Section>
+            )}
+
             {section === 'about' && (
               <Section eyebrow="系统" title="关于">
                 <div className="grid gap-6">
@@ -1402,6 +1409,7 @@ const SETTINGS_NAV: SettingsNavGroup[] = [
   {
     label: '系统',
     items: [
+      { key: 'backup', label: '数据备份' },
       { key: 'storage', label: '对象存储' },
       { key: 'panel', label: '管理端' },
       { key: 'pool', label: '共享计划' },

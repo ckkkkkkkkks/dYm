@@ -24,7 +24,9 @@ import {
   getSchedulerLogs,
   clearSchedulerLogs,
   scheduleCollectSync,
-  executeCollectSync
+  executeCollectSync,
+  enqueueBatchUserSync,
+  getUserSyncQueueSize
 } from '../services/scheduler'
 
 export function registerTaskIpc(): void {
@@ -77,6 +79,10 @@ export function registerTaskIpc(): void {
   ipcMain.handle('sync:isRunning', (_event, userId: number) => isUserSyncing(userId))
   ipcMain.handle('sync:getAnySyncing', () => getAnyUserSyncing())
   ipcMain.handle('sync:getAllSyncing', () => getAllSyncingUserIds())
+  ipcMain.handle('sync:enqueueBatch', (_event, userIds: number[]) =>
+    enqueueBatchUserSync(Array.isArray(userIds) ? userIds : [])
+  )
+  ipcMain.handle('sync:getQueueSize', () => getUserSyncQueueSize())
   ipcMain.handle('sync:validateCron', (_event, expression: string) =>
     validateCronExpression(expression)
   )

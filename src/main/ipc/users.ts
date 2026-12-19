@@ -60,6 +60,40 @@ export function registerUserIpc(): void {
     }
     return result
   })
+  ipcMain.handle(
+    'user:batchDelete',
+    async (_event, ids: number[], deleteFiles?: boolean): Promise<{ deleted: number; failed: number }> => {
+      let deleted = 0
+      let failed = 0
+      if (!Array.isArray(ids)) return { deleted, failed }
+      for (const id of ids) {
+        try {
+          if (isUserSyncing(id)) stopUserSync(id)
+          await stopLiveRecordingAndWait(id)
+          if (deleteFiles) {
+            for (const post of getPostsByUserIdAll(id)) await deleteCloudCopy(post.aweme_id)
+          }
+          const result = deleteUser(id)
+          if (!result) continue
+          if (deleteFiles) {
+            const dirs = [
+              join(getDownloadPath(), result.sec_uid),
+              join(getLiveOutputPath(), result.sec_uid)
+            ]
+            for (const dir of dirs) {
+              if (!existsSync(dir)) continue
+              await rm(dir, { recursive: true, force: true }).catch(() => undefined)
+            }
+          }
+          deleted++
+        } catch (error) {
+          console.error(`[User:batchDelete] 删除用户 ${id} 失败:`, error)
+          failed++
+        }
+      }
+      return { deleted, failed }
+    }
+  )
   ipcMain.handle('user:setShowInHome', (_event, id: number, show: boolean) =>
     setUserShowInHome(id, show)
   )

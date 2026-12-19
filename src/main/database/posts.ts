@@ -186,6 +186,8 @@ export interface PostFilters {
   /** 仅匹配作品自身的手动评级，不计入从创作者继承的评级 */
   directRatingOnly?: boolean
   analyzedOnly?: boolean
+  /** 作品类型筛选：仅视频 / 仅图集 */
+  mediaType?: 'video' | 'images'
   keyword?: string
   /** 管理端要看到全部作者，不受「首页显示」限制 */
   includeHidden?: boolean
@@ -197,10 +199,13 @@ export type PostSortField =
   | 'analyzed_at'
   | 'analysis_content_level'
   | 'rating'
+  | 'random'
 
 export interface PostSortConfig {
   field: PostSortField
   order: 'ASC' | 'DESC'
+  /** 随机漫游种子：保证翻页不重复，点击「换一批」更换种子即可重洗 */
+  seed?: number
 }
 
 /** 作品有效评级：作品自身评级优先，未单独评级时继承创作者的评级 */
@@ -208,7 +213,7 @@ const EFFECTIVE_POST_RATING_SQL =
   "COALESCE(NULLIF(posts.rating, ''), NULLIF((SELECT u.rating FROM users u WHERE u.sec_uid = posts.sec_uid), ''))"
 
 // 白名单映射，避免 ORDER BY 注入
-const SORT_COLUMNS: Record<PostSortField, string> = {
+const SORT_COLUMNS: Record<Exclude<PostSortField, 'random'>, string> = {
   create_time: 'create_time',
   downloaded_at: 'downloaded_at',
   analyzed_at: 'analyzed_at',
@@ -217,8 +222,14 @@ const SORT_COLUMNS: Record<PostSortField, string> = {
 }
 
 function buildOrderBy(sort?: PostSortConfig): string {
-  const column = sort && SORT_COLUMNS[sort.field] ? SORT_COLUMNS[sort.field] : 'create_time'
-  const order = sort?.order === 'ASC' ? 'ASC' : 'DESC'
+  if (!sort) return 'ORDER BY create_time DESC NULLS LAST'
+  if (sort.field === 'random') {
+    const rawSeed = typeof sort.seed === 'number' && Number.isFinite(sort.seed) ? sort.seed : 1
+    const safeSeed = (Math.abs(Math.trunc(rawSeed)) % 1_000_000) + 1
+    return `ORDER BY (((posts.id * 16807 + ${safeSeed}) % 65537) * 2654435761 + posts.id * 48271) & 2147483647 ASC`
+  }
+  const column = SORT_COLUMNS[sort.field] ?? 'create_time'
+  const order = sort.order === 'ASC' ? 'ASC' : 'DESC'
   // NULL 值始终排在最后，避免未分析作品挤占头部
   return `ORDER BY ${column} ${order} NULLS LAST`
 }
@@ -314,6 +325,12 @@ export function getAllPosts(
 
   if (filters?.analyzedOnly) {
     conditions.push('analyzed_at IS NOT NULL')
+  }
+
+  if (filters?.mediaType === 'images') {
+    conditions.push('aweme_type = 68')
+  } else if (filters?.mediaType === 'video') {
+    conditions.push('aweme_type != 68')
   }
 
   if (filters?.keyword?.trim()) {

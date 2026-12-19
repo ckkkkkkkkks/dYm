@@ -2,14 +2,17 @@ import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { createPortal } from 'react-dom'
 import {
   ArrowRight,
+  Camera,
   Check,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
   CircleAlert,
+  ExternalLink,
   FileX,
   FolderOpen,
   Images,
+  Loader2,
   Maximize,
   Pause,
   Play,
@@ -44,12 +47,26 @@ interface MediaViewerProps {
   onPostDeleted?: (postId: number) => void
   onPostUpdated?: (post: DbPost) => void
   onPostRated?: (postId: number, rating: ManualRating) => void
+  /** 是否还有下一页可继续加载（连播到末尾时自动续页） */
+  hasMore?: boolean
+  /** 列表总数（用于展示 当前 / 总数） */
+  totalCount?: number
+  /** 触发加载下一页 */
+  onLoadMore?: () => void
 }
 
 const IMAGE_AUTO_INTERVAL = 3000
 /** 长按空格多久进 2 倍速（与系统键盘重复延迟无关，用定时器判定） */
 const HOLD_DELAY = 250
 const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2]
+const KEY_TO_RATING: Record<string, ManualRating> = {
+  '1': 'S',
+  '2': 'A',
+  '3': 'B',
+  '4': 'C',
+  '5': 'D',
+  '0': ''
+}
 
 function fmtTime(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) return '00:00'
@@ -74,7 +91,10 @@ export function MediaViewer({
   onViewCreator,
   onPostDeleted,
   onPostUpdated,
-  onPostRated
+  onPostRated,
+  hasMore = false,
+  totalCount,
+  onLoadMore
 }: MediaViewerProps): React.JSX.Element | null {
   const [media, setMedia] = useState<MediaFiles | null>(null)
   const [loading, setLoading] = useState(false)
@@ -95,6 +115,10 @@ export function MediaViewer({
   const [autoNext, setAutoNext] = useState(
     () => localStorage.getItem('player_auto_next') === '1'
   )
+  const [rateAutoNext, setRateAutoNext] = useState(
+    () => localStorage.getItem('media_viewer_rate_auto_next') === '1'
+  )
+  const [capturingCover, setCapturingCover] = useState(false)
   const [boosted, setBoosted] = useState(false)
   const [confirmDeleteImage, setConfirmDeleteImage] = useState(false)
   const [deletingImage, setDeletingImage] = useState(false)
@@ -114,6 +138,8 @@ export function MediaViewer({
   const volumeDragRef = useRef(false)
   // 快速切换作品时，旧请求可能晚于新请求返回，用序号丢弃过期结果
   const mediaRequestSeq = useRef(0)
+  const pendingAdvanceRef = useRef(false)
+  const prevPostsLenRef = useRef(allPosts.length)
 
   const loadMedia = useCallback(
     async (silent = false): Promise<void> => {
@@ -264,12 +290,43 @@ export function MediaViewer({
 
   const selectAdjacentPost = useCallback(
     (offset: number): void => {
-      if (!onSelectPost || postPosition < 0 || allPosts.length < 2) return
-      const nextPosition = (postPosition + offset + allPosts.length) % allPosts.length
+      if (!onSelectPost || postPosition < 0 || allPosts.length === 0) return
+      const targetIndex = postPosition + offset
+      if (offset > 0 && targetIndex >= allPosts.length) {
+        if (hasMore && onLoadMore) {
+          pendingAdvanceRef.current = true
+          onLoadMore()
+          return
+        }
+        if (allPosts.length < 2) return
+        onSelectPost(allPosts[0])
+        return
+      }
+      if (allPosts.length < 2) return
+      const nextPosition = (targetIndex + allPosts.length) % allPosts.length
       onSelectPost(allPosts[nextPosition])
     },
-    [onSelectPost, postPosition, allPosts]
+    [onSelectPost, postPosition, allPosts, hasMore, onLoadMore]
   )
+
+  // 接近当前已加载页末尾时提前静默预加载下一页，实现真正无限连播
+  useEffect(() => {
+    if (!open || !hasMore || !onLoadMore || postPosition < 0) return
+    if (allPosts.length - 1 - postPosition <= 5) {
+      onLoadMore()
+    }
+  }, [open, hasMore, onLoadMore, postPosition, allPosts.length])
+
+  // 刚触底触发续页后，新数据一到就自动切到新加载出来的下一条
+  useEffect(() => {
+    if (pendingAdvanceRef.current && allPosts.length > prevPostsLenRef.current) {
+      pendingAdvanceRef.current = false
+      if (onSelectPost && postPosition >= 0 && postPosition + 1 < allPosts.length) {
+        onSelectPost(allPosts[postPosition + 1])
+      }
+    }
+    prevPostsLenRef.current = allPosts.length
+  }, [allPosts, postPosition, onSelectPost])
 
   useEffect(() => {
     if (autoTimerRef.current) {
@@ -313,12 +370,42 @@ export function MediaViewer({
     else v.pause()
   }, [])
 
-  /** Esc 关闭；←/→ 切上/下一个作品；Space 播放暂停，长按 2 倍速 */
+  const handleOpenExternal = useCallback(async (): Promise<void> => {
+    if (!post) return
+    try {
+      await window.api.post.openExternal(post.sec_uid, post.folder_name, post.aweme_type)
+    } catch (error) {
+      toast.error(`打开外部播放器失败：${(error as Error).message}`)
+    }
+  }, [post])
+
+  const handleCaptureCover = async (): Promise<void> => {
+    if (!post || capturingCover || !isVideo) return
+    setCapturingCover(true)
+    try {
+      const sec = videoRef.current ? videoRef.current.currentTime : currentTime
+      await window.api.post.setCoverAtTime(post.id, sec)
+      await loadMedia(true)
+      onPostUpdated?.(post)
+      toast.success(`已将 ${fmtTime(sec)} 处画面设为封面`)
+    } catch (error) {
+      toast.error(`截取封面失败：${(error as Error).message}`)
+    } finally {
+      setCapturingCover(false)
+    }
+  }
+
+  /** Esc 关闭；←/→ 切上/下一个作品；Space 播放暂停，长按 2 倍速；1~5 评 S~D，0 清除；E 外部播放器；Delete 快捷删除 */
   useEffect(() => {
     if (!open) return
     const onKeyDown = (e: KeyboardEvent): void => {
       if (isTypingTarget(e.target)) return
+      if (document.querySelector('[data-slot="dialog-content"]')) return
       if (e.key === 'Escape') {
+        if (confirmDeletePost) {
+          setConfirmDeletePost(false)
+          return
+        }
         onOpenChange(false)
         return
       }
@@ -330,6 +417,26 @@ export function MediaViewer({
       if (e.key === 'ArrowRight') {
         e.preventDefault()
         selectAdjacentPost(1)
+        return
+      }
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key in KEY_TO_RATING) {
+        e.preventDefault()
+        void handleRatePost(KEY_TO_RATING[e.key])
+        return
+      }
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'e') {
+        e.preventDefault()
+        void handleOpenExternal()
+        return
+      }
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Delete') {
+        e.preventDefault()
+        if (confirmDeletePost) {
+          void handleDeleteCurrentPost()
+        } else {
+          setConfirmDeletePost(true)
+          toast.info('再按一次 Delete 确认删除当前作品，按 Esc 取消')
+        }
         return
       }
       if (e.code === 'Space' && isVideo) {
@@ -366,7 +473,19 @@ export function MediaViewer({
       if (holdTimerRef.current) clearTimeout(holdTimerRef.current)
       spaceHeldRef.current = false
     }
-  }, [open, isVideo, boosted, rate, selectAdjacentPost, onOpenChange, togglePlay])
+  }, [
+    open,
+    post,
+    isVideo,
+    boosted,
+    rate,
+    rateAutoNext,
+    confirmDeletePost,
+    selectAdjacentPost,
+    onOpenChange,
+    togglePlay,
+    handleOpenExternal
+  ])
 
   const handleDownload = async (): Promise<void> => {
     if (!post) return
@@ -427,6 +546,9 @@ export function MediaViewer({
       setLocalRating(rating)
       onPostRated?.(post.id, rating)
       toast.success(rating ? `已设为 ${rating} 级` : '已清除评级')
+      if (rateAutoNext && rating && (allPosts.length > 1 || hasMore)) {
+        window.setTimeout(() => selectAdjacentPost(1), 120)
+      }
     } catch (error) {
       toast.error(`更新评级失败：${(error as Error).message}`)
     } finally {
@@ -534,7 +656,12 @@ export function MediaViewer({
               {typeLabel}
             </span>
             <span className="font-mono text-xs text-white/60">
-              {postPosition >= 0 ? `${postPosition + 1} / ${allPosts.length}` : ''}
+              {postPosition >= 0
+                ? `${postPosition + 1} / ${(totalCount ?? allPosts.length).toLocaleString()}`
+                : ''}
+            </span>
+            <span className="hidden text-[11px] text-white/40 xl:inline">
+              1~5 评 S~D · 0 清除 · E 外播 · Del 删除
             </span>
             <div className="flex-1" />
             <button
@@ -729,7 +856,7 @@ export function MediaViewer({
                   onPlay={() => setPlaying(true)}
                   onPause={() => setPlaying(false)}
                   onEnded={() => {
-                    if (!loop && autoNext && postPosition >= 0 && allPosts.length > 1) {
+                    if (!loop && autoNext && postPosition >= 0 && (allPosts.length > 1 || hasMore)) {
                       selectAdjacentPost(1)
                     }
                   }}
@@ -918,6 +1045,20 @@ export function MediaViewer({
                 </div>
                 <button
                   type="button"
+                  disabled={capturingCover}
+                  onClick={() => void handleCaptureCover()}
+                  className="flex h-[26px] items-center gap-1 rounded-[5px] border border-white/25 bg-white/10 px-2 text-xs text-white/85 hover:bg-white/20 hover:text-white disabled:opacity-40"
+                  title="截取当前播放画面替换作品封面"
+                >
+                  {capturingCover ? (
+                    <Loader2 size={12} className="animate-spin" />
+                  ) : (
+                    <Camera size={12} />
+                  )}
+                  设为封面
+                </button>
+                <button
+                  type="button"
                   onClick={() => {
                     const next = !autoNext
                     setAutoNext(next)
@@ -1048,13 +1189,30 @@ export function MediaViewer({
             {post && (
               <div className="flex flex-col gap-1.5 rounded-[10px] border border-[var(--border)] bg-[var(--surface-muted)]/50 px-3 py-2.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-[var(--text-secondary)]">手动评级</span>
-                  {!localRating && normalizeRating(post.author_rating || creator?.rating) && (
-                    <span className="text-[11px] text-[var(--text-tertiary)]">
-                      继承创作者 {normalizeRating(post.author_rating || creator?.rating)} 级
-                    </span>
-                  )}
+                  <span className="text-xs font-medium text-[var(--text-secondary)]">
+                    手动评级（1~5）
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !rateAutoNext
+                      setRateAutoNext(next)
+                      localStorage.setItem('media_viewer_rate_auto_next', next ? '1' : '0')
+                    }}
+                    className={`rounded px-1.5 py-0.5 text-[10px] transition-colors ${
+                      rateAutoNext
+                        ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent)]'
+                        : 'text-[var(--text-tertiary)] hover:bg-white'
+                    }`}
+                  >
+                    {rateAutoNext ? '✓ 评级后自动下一条' : '评级后自动下一条'}
+                  </button>
                 </div>
+                {!localRating && normalizeRating(post.author_rating || creator?.rating) && (
+                  <span className="text-[11px] text-[var(--text-tertiary)]">
+                    当前继承创作者 {normalizeRating(post.author_rating || creator?.rating)} 级
+                  </span>
+                )}
                 <RatingPicker
                   value={localRating}
                   onChange={(rating) => void handleRatePost(rating)}
@@ -1163,6 +1321,14 @@ export function MediaViewer({
 
             {/* 操作 */}
             <div className="grid grid-cols-2 gap-1.5 whitespace-nowrap">
+              <button
+                type="button"
+                onClick={() => void handleOpenExternal()}
+                className="col-span-2 flex h-8 items-center justify-center gap-1.5 rounded-[6px] border border-[var(--accent)]/35 bg-[var(--accent-soft)] text-xs font-medium text-[var(--accent)] hover:opacity-90"
+              >
+                <ExternalLink size={13} />
+                用本机默认播放器打开 (E)
+              </button>
               <button
                 onClick={handleDownload}
                 className="flex h-8 items-center justify-center gap-1.5 rounded-[6px] border border-[var(--border)] bg-[var(--surface)] text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-muted)]"

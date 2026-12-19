@@ -1,6 +1,7 @@
 import { Page, PageBody } from '@/components/layout/Page'
 import { PageHeader } from '@/components/layout/PageHeader'
 import { useState, useEffect, useCallback, useMemo } from 'react'
+import { useNavigate } from 'react-router-dom'
 import {
   Radio,
   Square,
@@ -12,11 +13,15 @@ import {
   Loader2,
   CheckSquare,
   Check,
-  X
+  X,
+  ExternalLink,
+  Search,
+  UserRound
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
+import { Input } from '@/components/ui/input'
 import {
   Dialog,
   DialogContent,
@@ -44,10 +49,16 @@ const STATUS_CONFIG: Record<LiveRecord['status'], { label: string; bg: string; t
 }
 
 export default function LiveRecordPage(): React.JSX.Element {
+  const navigate = useNavigate()
   const [records, setRecords] = useState<LiveRecord[]>([])
   const [recordingUserIds, setRecordingUserIds] = useState<number[]>([])
   const [convertingIds, setConvertingIds] = useState<number[]>([])
   const [checkDialogOpen, setCheckDialogOpen] = useState(false)
+
+  // 搜索、筛选与排序
+  const [searchTerm, setSearchTerm] = useState('')
+  const [statusFilter, setStatusFilter] = useState<'all' | LiveRecord['status']>('all')
+  const [sortBy, setSortBy] = useState<'time_desc' | 'size_desc' | 'duration_desc'>('time_desc')
 
   // 多选删除
   const [selectMode, setSelectMode] = useState(false)
@@ -60,7 +71,7 @@ export default function LiveRecordPage(): React.JSX.Element {
 
   const loadRecords = useCallback(async () => {
     try {
-      const list = await window.api.live.getRecords()
+      const list = await window.api.live.getRecords(500)
       setRecords(list)
     } catch (error) {
       toast.error(`加载录制记录失败: ${(error as Error).message}`)
@@ -130,7 +141,46 @@ export default function LiveRecordPage(): React.JSX.Element {
     [convertingIds]
   )
 
-  const deletableRecords = useMemo(() => records.filter(canDelete), [records, canDelete])
+  const filteredRecords = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase()
+    const list = records.filter((r) => {
+      if (statusFilter !== 'all' && r.status !== statusFilter) return false
+      if (q) {
+        const match =
+          (r.nickname || '').toLowerCase().includes(q) ||
+          (r.title || '').toLowerCase().includes(q) ||
+          (r.sec_uid || '').toLowerCase().includes(q)
+        if (!match) return false
+      }
+      return true
+    })
+    if (sortBy === 'size_desc') {
+      return [...list].sort((a, b) => (b.file_size || 0) - (a.file_size || 0))
+    }
+    if (sortBy === 'duration_desc') {
+      const dur = (r: LiveRecord): number => (r.ended_at ? Math.max(0, r.ended_at - r.started_at) : 0)
+      return [...list].sort((a, b) => dur(b) - dur(a))
+    }
+    return list
+  }, [records, searchTerm, statusFilter, sortBy])
+
+  const totalDiskBytes = useMemo(
+    () => records.reduce((sum, r) => sum + (r.file_size || 0), 0),
+    [records]
+  )
+
+  const deletableRecords = useMemo(
+    () => filteredRecords.filter(canDelete),
+    [filteredRecords, canDelete]
+  )
+
+  const handleOpenExternal = async (rec: LiveRecord): Promise<void> => {
+    try {
+      await window.api.live.openExternal(rec.id)
+    } catch (error) {
+      toast.error(`外部播放器打开失败：${(error as Error).message}`)
+    }
+  }
 
   const handleOpen = (rec: LiveRecord): void => {
     if (rec.status === 'recording') {
@@ -231,9 +281,7 @@ export default function LiveRecordPage(): React.JSX.Element {
         meta={
           selectMode
             ? `已选 ${selectedIds.size} / ${deletableRecords.length}`
-            : recordingUserIds.length > 0
-              ? `${recordingUserIds.length} 路录制中`
-              : '空闲'
+            : `${recordingUserIds.length > 0 ? `${recordingUserIds.length} 路录制中` : '空闲'} · 共 ${records.length} 场 · 占用 ${formatBytes(totalDiskBytes)}`
         }
         actions={
           selectMode ? (
@@ -322,8 +370,67 @@ export default function LiveRecordPage(): React.JSX.Element {
             </p>
           </div>
         ) : (
-          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-5">
-            {records.map((rec) => {
+          <div className="space-y-4">
+            {/* 搜索、状态筛选与排序栏 */}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative w-64">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#A1A1A6]" />
+                <Input
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  placeholder="搜索主播名或直播标题…"
+                  className="h-8 pl-8 text-xs border-[#E5E5E7] bg-white"
+                />
+              </div>
+              <div className="flex items-center gap-0.5 rounded-lg bg-[#F2F2F4] p-0.5 text-xs">
+                {(
+                  [
+                    { value: 'all', label: '全部' },
+                    { value: 'recording', label: '录制中' },
+                    { value: 'completed', label: '已完成' },
+                    { value: 'stopped', label: '已停止' },
+                    { value: 'failed', label: '失败' }
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => setStatusFilter(opt.value)}
+                    className={`h-7 rounded-md px-2.5 transition-colors ${
+                      statusFilter === opt.value
+                        ? 'bg-white font-medium text-[#1D1D1F] shadow-sm'
+                        : 'text-[#6E6E73] hover:text-[#1D1D1F]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+              <select
+                value={sortBy}
+                onChange={(e) =>
+                  setSortBy(e.target.value as 'time_desc' | 'size_desc' | 'duration_desc')
+                }
+                className="h-8 rounded-lg border border-[#E5E5E7] bg-white px-2.5 text-xs text-[#1D1D1F] focus:outline-none"
+              >
+                <option value="time_desc">排序：录制时间</option>
+                <option value="size_desc">排序：文件大小</option>
+                <option value="duration_desc">排序：录制时长</option>
+              </select>
+              {(searchTerm.trim() || statusFilter !== 'all') && (
+                <span className="text-xs text-[#6E6E73]">
+                  匹配 {filteredRecords.length} / {records.length} 条
+                </span>
+              )}
+            </div>
+
+            {filteredRecords.length === 0 ? (
+              <div className="py-16 text-center text-sm text-[#6E6E73]">
+                没有符合筛选条件的录制记录
+              </div>
+            ) : (
+            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-5">
+            {filteredRecords.map((rec) => {
               const sc = STATUS_CONFIG[rec.status]
               const isRecording = rec.status === 'recording'
               const isConverting = convertingIds.includes(rec.id)
@@ -427,14 +534,26 @@ export default function LiveRecordPage(): React.JSX.Element {
                               </button>
                             )}
                             {rec.file_path && (
-                              <button
-                                type="button"
-                                title="在文件夹中显示"
-                                className="h-7 w-7 rounded-full bg-black/60 hover:bg-black/80 text-white flex items-center justify-center"
-                                onClick={() => window.api.live.revealFile(rec.file_path!)}
-                              >
-                                <FolderOpen className="h-3.5 w-3.5" />
-                              </button>
+                              <>
+                                {!isRecording && (
+                                  <button
+                                    type="button"
+                                    title="用本机默认播放器打开"
+                                    className="h-7 w-7 rounded-full bg-black/60 hover:bg-[#0A84FF] text-white flex items-center justify-center"
+                                    onClick={() => void handleOpenExternal(rec)}
+                                  >
+                                    <ExternalLink className="h-3.5 w-3.5" />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  title="在文件夹中显示"
+                                  className="h-7 w-7 rounded-full bg-black/60 hover:bg-black/80 text-white flex items-center justify-center"
+                                  onClick={() => window.api.live.revealFile(rec.file_path!)}
+                                >
+                                  <FolderOpen className="h-3.5 w-3.5" />
+                                </button>
+                              </>
                             )}
                           </div>
                         )}
@@ -470,7 +589,21 @@ export default function LiveRecordPage(): React.JSX.Element {
                     {playable && (
                       <ContextMenuItem onClick={() => handleOpen(rec)}>
                         <Play className="h-4 w-4 mr-2" />
-                        播放
+                        内置播放
+                      </ContextMenuItem>
+                    )}
+                    {rec.file_path && !isRecording && (
+                      <ContextMenuItem onClick={() => void handleOpenExternal(rec)}>
+                        <ExternalLink className="h-4 w-4 mr-2" />
+                        用本机默认播放器打开
+                      </ContextMenuItem>
+                    )}
+                    {rec.sec_uid && (
+                      <ContextMenuItem
+                        onClick={() => navigate(`/creators?user=${encodeURIComponent(rec.sec_uid)}`)}
+                      >
+                        <UserRound className="h-4 w-4 mr-2" />
+                        查看创作者
                       </ContextMenuItem>
                     )}
                     {isRecording && (
@@ -502,6 +635,8 @@ export default function LiveRecordPage(): React.JSX.Element {
                 </ContextMenu>
               )
             })}
+            </div>
+            )}
           </div>
         )}
       </PageBody>

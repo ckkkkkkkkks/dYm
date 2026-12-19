@@ -14,6 +14,8 @@ import {
   Play,
   RotateCw,
   Search,
+  Shuffle,
+  Sparkles,
   SquarePen,
   Tag,
   Tags,
@@ -27,6 +29,7 @@ import { toast } from 'sonner'
 import { MediaViewer } from '@/components/media/MediaViewer'
 import { VideoDownloadDialog } from '@/components/media/VideoDownloadDialog'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import {
   Dialog,
   DialogContent,
@@ -59,8 +62,13 @@ const sortOptions: { field: PostSortField; label: string }[] = [
   { field: 'downloaded_at', label: '下载时间' },
   { field: 'analyzed_at', label: '分析时间' },
   { field: 'analysis_content_level', label: 'AI 评级' },
-  { field: 'rating', label: '手动评级' }
+  { field: 'rating', label: '手动评级' },
+  { field: 'random', label: '随机漫游' }
 ]
+
+function randomSeed(): number {
+  return Math.floor(Math.random() * 1_000_000) + 1
+}
 
 export default function BrowsePrototype(): React.JSX.Element {
   const navigate = useNavigate()
@@ -84,6 +92,12 @@ export default function BrowsePrototype(): React.JSX.Element {
   } | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<DbPost | null>(null)
   const [deletingPost, setDeletingPost] = useState(false)
+  const [batchDeleteOpen, setBatchDeleteOpen] = useState(false)
+  const [batchDeleting, setBatchDeleting] = useState(false)
+  const [batchTagOpen, setBatchTagOpen] = useState(false)
+  const [batchTagInput, setBatchTagInput] = useState('')
+  const [batchTagBusy, setBatchTagBusy] = useState(false)
+  const [batchAnalyzing, setBatchAnalyzing] = useState(false)
   const [postRefreshMap, setPostRefreshMap] = useState<Record<number, number>>({})
   const mainScrollRef = useRef<HTMLElement>(null)
   const justDraggedRef = useRef(false)
@@ -107,6 +121,7 @@ export default function BrowsePrototype(): React.JSX.Element {
   const [ratingFilter, setRatingFilter] = useState<RatingFilter>('all')
   const [directRatingOnly, setDirectRatingOnly] = useState(false)
   const [analyzedOnly, setAnalyzedOnly] = useState(false)
+  const [mediaTypeFilter, setMediaTypeFilter] = useState<'all' | 'video' | 'images'>('all')
   const [sort, setSort] = useState<PostSortConfig>(() => getInitialSort('home_post_sort'))
   const [webOrigin, setWebOrigin] = useState('')
   const [page, setPage] = useState(1)
@@ -127,9 +142,19 @@ export default function BrowsePrototype(): React.JSX.Element {
       rating: ratingFilter !== 'all' ? ratingFilter : undefined,
       directRatingOnly: directRatingOnly || undefined,
       analyzedOnly: analyzedOnly || undefined,
+      mediaType: mediaTypeFilter !== 'all' ? mediaTypeFilter : undefined,
       keyword: debouncedSearch || undefined
     }),
-    [author, selectedTags, levels, ratingFilter, directRatingOnly, analyzedOnly, debouncedSearch]
+    [
+      author,
+      selectedTags,
+      levels,
+      ratingFilter,
+      directRatingOnly,
+      analyzedOnly,
+      mediaTypeFilter,
+      debouncedSearch
+    ]
   )
 
   const loadPosts = useCallback(
@@ -144,21 +169,19 @@ export default function BrowsePrototype(): React.JSX.Element {
         setTotal(result.total)
         setHasMore(result.posts.length === pageSize)
         setPage(nextPage)
-        const paths = await Promise.all(
-          result.posts.map(async (post) => {
-            try {
-              const path = await window.api.post.getCoverPath(post.sec_uid, post.folder_name)
-              return path ? ([post.aweme_id, toMediaSrc(path)] as const) : null
-            } catch {
-              return null
-            }
-          })
+        // 单次批量 IPC 读取整页 50 条封面路径，替代原先 50 次并发 IPC
+        const coverMap = await window.api.post.getCoverPaths(
+          result.posts.map((post) => ({
+            awemeId: post.aweme_id,
+            secUid: post.sec_uid,
+            folderName: post.folder_name
+          }))
         )
         setCovers((current) => {
           const next = { ...current }
-          paths.forEach((item) => {
-            if (item) next[item[0]] = item[1]
-          })
+          for (const [awemeId, path] of Object.entries(coverMap)) {
+            if (path) next[awemeId] = toMediaSrc(path)
+          }
           return next
         })
       } catch (error) {
@@ -226,6 +249,15 @@ export default function BrowsePrototype(): React.JSX.Element {
   }, [hasMore, loading, loadingMore, page, loadPosts])
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
+      const target = event.target as HTMLElement | null
+      if (
+        target?.tagName === 'INPUT' ||
+        target?.tagName === 'TEXTAREA' ||
+        target?.isContentEditable ||
+        document.querySelector('[data-slot="dialog-content"]')
+      ) {
+        return
+      }
       if (event.key === 'Escape' && !viewerOpen && selectedIds.size > 0) {
         event.preventDefault()
         setSelectedIds(new Set())
@@ -234,10 +266,6 @@ export default function BrowsePrototype(): React.JSX.Element {
       if (event.code === 'Space' && !viewerOpen && selected) {
         event.preventDefault()
         setViewerOpen(true)
-      }
-      if (event.key === 'ArrowRight' && viewerOpen && selected) {
-        const index = posts.findIndex((post) => post.id === selected.id)
-        if (index >= 0 && posts[index + 1]) setSelected(posts[index + 1])
       }
       // 右键 / 悬停选中卡片后，菜单里标出的快捷键直接生效
       if (!viewerOpen && selected) {
@@ -256,7 +284,7 @@ export default function BrowsePrototype(): React.JSX.Element {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [posts, selected, selectedIds.size, viewerOpen, navigate])
+  }, [selected, selectedIds.size, viewerOpen, navigate])
 
   useEffect(() => {
     setSelectedIds(new Set())
@@ -375,6 +403,7 @@ export default function BrowsePrototype(): React.JSX.Element {
     setRatingFilter('all')
     setDirectRatingOnly(false)
     setAnalyzedOnly(false)
+    setMediaTypeFilter('all')
   }
   const handleSetPostRating = useCallback(
     async (postId: number, rating: ManualRating): Promise<void> => {
@@ -503,6 +532,86 @@ export default function BrowsePrototype(): React.JSX.Element {
       setDeletingPost(false)
     }
   }
+  const handleConfirmBatchDelete = async (): Promise<void> => {
+    const ids = Array.from(selectedIds)
+    if (ids.length === 0 || batchDeleting) return
+    setBatchDeleting(true)
+    try {
+      const res = await window.api.post.batchDelete(ids)
+      const idSet = new Set(ids)
+      setPosts((current) => current.filter((p) => !idSet.has(p.id)))
+      setTotal((current) => Math.max(0, current - res.deleted))
+      if (selected && idSet.has(selected.id)) {
+        setSelected(null)
+        setViewerOpen(false)
+      }
+      setSelectedIds(new Set())
+      setBatchDeleteOpen(false)
+      toast.success(
+        res.failed > 0
+          ? `已删除 ${res.deleted} 个作品，失败 ${res.failed} 个`
+          : `已批量删除 ${res.deleted} 个作品`
+      )
+    } catch (error) {
+      toast.error(`批量删除失败：${(error as Error).message}`)
+    } finally {
+      setBatchDeleting(false)
+    }
+  }
+  const handleConfirmBatchAddTags = async (): Promise<void> => {
+    const ids = Array.from(selectedIds)
+    const parsed = batchTagInput
+      .split(/[,，\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+    if (ids.length === 0 || parsed.length === 0 || batchTagBusy) return
+    setBatchTagBusy(true)
+    try {
+      await window.api.tag.addTags(ids, parsed)
+      const idSet = new Set(ids)
+      setPosts((current) =>
+        current.map((p) => {
+          if (!idSet.has(p.id)) return p
+          let existing: string[] = []
+          try {
+            existing = p.manual_tags ? (JSON.parse(p.manual_tags) as string[]) : []
+          } catch {
+            existing = []
+          }
+          const merged = Array.from(new Set([...existing, ...parsed]))
+          return { ...p, manual_tags: JSON.stringify(merged) }
+        })
+      )
+      setBatchTagOpen(false)
+      setBatchTagInput('')
+      toast.success(`已为 ${ids.length} 个作品添加 ${parsed.length} 个标签`)
+      void window.api.tag
+        .getTagsWithFrequency()
+        .then(setTags)
+        .catch(() => undefined)
+    } catch (error) {
+      toast.error(`批量添加标签失败：${(error as Error).message}`)
+    } finally {
+      setBatchTagBusy(false)
+    }
+  }
+  const handleBatchAnalyze = async (): Promise<void> => {
+    const ids = Array.from(selectedIds)
+    if (ids.length === 0 || batchAnalyzing) return
+    setBatchAnalyzing(true)
+    try {
+      await window.api.analysis.createJob({
+        postIds: ids,
+        name: `视频浏览批量分析 (${ids.length} 个)`,
+        onlyUnanalyzed: false
+      })
+      toast.success(`已提交 ${ids.length} 个作品到 AI 分析队列`)
+    } catch (error) {
+      toast.error(`提交 AI 分析失败：${(error as Error).message}`)
+    } finally {
+      setBatchAnalyzing(false)
+    }
+  }
   const handlePostUpdated = useCallback(async (post: DbPost): Promise<void> => {
     try {
       const path = await window.api.post.getCoverPath(post.sec_uid, post.folder_name)
@@ -548,7 +657,8 @@ export default function BrowsePrototype(): React.JSX.Element {
     levels[1] < 10 ||
     ratingFilter !== 'all' ||
     directRatingOnly ||
-    analyzedOnly
+    analyzedOnly ||
+    mediaTypeFilter !== 'all'
   )
   const authorName = author
     ? (authors.find((item) => item.sec_uid === author)?.nickname ??
@@ -756,6 +866,29 @@ export default function BrowsePrototype(): React.JSX.Element {
             </button>
           </div>
           <div className="h-5 w-px bg-[var(--border)]" />
+          <div className="flex h-7 shrink-0 items-center gap-0.5 rounded-[6px] bg-[var(--surface-muted)] p-0.5">
+            {(
+              [
+                { value: 'all', label: '全部类型' },
+                { value: 'video', label: '视频' },
+                { value: 'images', label: '图集' }
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => setMediaTypeFilter(opt.value)}
+                className={`h-full rounded px-2 text-xs transition-colors ${
+                  mediaTypeFilter === opt.value
+                    ? 'bg-[var(--surface)] font-medium text-[var(--text-primary)] shadow-sm'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+          <div className="h-5 w-px bg-[var(--border)]" />
           <button
             onClick={() => setAnalyzedOnly((v) => !v)}
             className="flex shrink-0 items-center gap-2"
@@ -875,41 +1008,63 @@ export default function BrowsePrototype(): React.JSX.Element {
           {sortOptions.map((item) => (
             <button
               key={item.field}
-              onClick={() => setSort((current) => ({ ...current, field: item.field }))}
-              className={`flex h-full items-center rounded px-2.5 text-xs ${
+              onClick={() =>
+                setSort((current) =>
+                  item.field === 'random'
+                    ? {
+                        field: 'random',
+                        order: 'DESC',
+                        seed: current.field === 'random' ? randomSeed() : (current.seed ?? randomSeed())
+                      }
+                    : { field: item.field, order: current.order }
+                )
+              }
+              className={`flex h-full items-center gap-1 rounded px-2.5 text-xs ${
                 sort.field === item.field
                   ? 'bg-[var(--surface)] font-medium text-[var(--text-primary)] shadow-sm'
                   : 'text-[var(--text-secondary)]'
               }`}
             >
+              {item.field === 'random' && <Shuffle size={12} />}
               {item.label}
             </button>
           ))}
         </div>
-        <div className="flex h-7 shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[6px] border border-[var(--border)] bg-[var(--surface)] p-0.5">
+        {sort.field === 'random' ? (
           <button
-            onClick={() => setSort((current) => ({ ...current, order: 'ASC' }))}
-            className={`flex h-full items-center gap-1 rounded px-2 text-xs ${
-              sort.order === 'ASC'
-                ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent)]'
-                : 'text-[var(--text-secondary)]'
-            }`}
+            type="button"
+            onClick={() => setSort({ field: 'random', order: 'DESC', seed: randomSeed() })}
+            className="flex h-7 shrink-0 items-center gap-1 rounded-[6px] border border-[var(--accent)]/40 bg-[var(--accent-soft)] px-2.5 text-xs font-medium text-[var(--accent)] hover:opacity-90"
           >
-            <ArrowUpNarrowWide size={13} />
-            升序
+            <Shuffle size={12} />
+            换一批
           </button>
-          <button
-            onClick={() => setSort((current) => ({ ...current, order: 'DESC' }))}
-            className={`flex h-full items-center gap-1 rounded px-2 text-xs ${
-              sort.order === 'DESC'
-                ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent)]'
-                : 'text-[var(--text-secondary)]'
-            }`}
-          >
-            <ArrowDownWideNarrow size={13} />
-            降序
-          </button>
-        </div>
+        ) : (
+          <div className="flex h-7 shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[6px] border border-[var(--border)] bg-[var(--surface)] p-0.5">
+            <button
+              onClick={() => setSort((current) => ({ ...current, order: 'ASC' }))}
+              className={`flex h-full items-center gap-1 rounded px-2 text-xs ${
+                sort.order === 'ASC'
+                  ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent)]'
+                  : 'text-[var(--text-secondary)]'
+              }`}
+            >
+              <ArrowUpNarrowWide size={13} />
+              升序
+            </button>
+            <button
+              onClick={() => setSort((current) => ({ ...current, order: 'DESC' }))}
+              className={`flex h-full items-center gap-1 rounded px-2 text-xs ${
+                sort.order === 'DESC'
+                  ? 'bg-[var(--accent-soft)] font-medium text-[var(--accent)]'
+                  : 'text-[var(--text-secondary)]'
+              }`}
+            >
+              <ArrowDownWideNarrow size={13} />
+              降序
+            </button>
+          </div>
+        )}
       </div>
 
       {/* 卡片网格 */}
@@ -1009,7 +1164,7 @@ export default function BrowsePrototype(): React.JSX.Element {
                 type="button"
                 disabled={batchRatingBusy}
                 onClick={() => void handleBatchRate(tier)}
-                className={`h-7 min-w-8 rounded-md px-2.5 text-xs font-bold transition hover:opacity-90 disabled:opacity-50 ${RATING_BADGE_CLASSES[tier]}`}
+                className={`h-7 min-w-8 rounded-md border px-2.5 text-xs font-bold transition hover:opacity-90 disabled:opacity-50 ${RATING_BADGE_CLASSES[tier].badge}`}
               >
                 {tier}
               </button>
@@ -1022,6 +1177,37 @@ export default function BrowsePrototype(): React.JSX.Element {
             >
               清除评级
             </button>
+            <span className="mx-1 h-4 w-px bg-[var(--border)]" />
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setBatchTagInput('')
+                setBatchTagOpen(true)
+              }}
+              className="h-7 gap-1 border-[var(--border)] bg-white px-2.5 text-xs text-[var(--text-primary)] hover:bg-[var(--surface-muted)]"
+            >
+              <Tag size={12} />
+              加标签
+            </Button>
+            <Button
+              size="sm"
+              disabled={batchAnalyzing}
+              onClick={() => void handleBatchAnalyze()}
+              className="h-7 gap-1 bg-[var(--accent)] px-2.5 text-xs text-white hover:opacity-90"
+            >
+              <Sparkles size={12} />
+              {batchAnalyzing ? '提交中…' : 'AI 分析'}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setBatchDeleteOpen(true)}
+              className="h-7 gap-1 border-[var(--danger)]/40 bg-white px-2.5 text-xs text-[var(--danger)] hover:bg-[var(--danger-soft)]"
+            >
+              <Trash2 size={12} />
+              批量删除
+            </Button>
           </div>
         </div>
       )}
@@ -1062,6 +1248,11 @@ export default function BrowsePrototype(): React.JSX.Element {
         open={viewerOpen}
         onOpenChange={setViewerOpen}
         allPosts={posts}
+        totalCount={total}
+        hasMore={hasMore}
+        onLoadMore={() => {
+          if (!loadingMore && !loading && hasMore) void loadPosts(page + 1, true)
+        }}
         onSelectPost={setSelected}
         onAnnotate={(postId) => navigate(`/tags/video/${postId}`)}
         onViewCreator={(secUid) => navigate(`/creators?user=${encodeURIComponent(secUid)}`)}
@@ -1076,6 +1267,95 @@ export default function BrowsePrototype(): React.JSX.Element {
           )
         }}
       />
+      <Dialog
+        open={batchTagOpen}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && !batchTagBusy) setBatchTagOpen(false)
+        }}
+      >
+        <DialogContent className="sm:max-w-[420px]">
+          <DialogHeader>
+            <DialogTitle>为 {selectedIds.size} 个作品批量添加标签</DialogTitle>
+            <DialogDescription>多个标签用空格或逗号分隔，将追加到原有手动标签中。</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2.5 py-1">
+            <Input
+              autoFocus
+              value={batchTagInput}
+              disabled={batchTagBusy}
+              onChange={(e) => setBatchTagInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  void handleConfirmBatchAddTags()
+                }
+              }}
+              placeholder="例如：精选 舞蹈 收藏"
+            />
+            {tags.length > 0 && (
+              <div className="flex max-h-24 flex-wrap gap-1 overflow-y-auto">
+                {tags.slice(0, 18).map((item) => (
+                  <button
+                    key={item.tag}
+                    type="button"
+                    onClick={() =>
+                      setBatchTagInput((prev) =>
+                        prev.trim() ? `${prev.trim()} ${item.tag}` : item.tag
+                      )
+                    }
+                    className="rounded bg-[var(--surface-muted)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]"
+                  >
+                    + {item.tag}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          <DialogFooter className="gap-2 sm:gap-2">
+            <Button variant="outline" disabled={batchTagBusy} onClick={() => setBatchTagOpen(false)}>
+              取消
+            </Button>
+            <Button
+              disabled={batchTagBusy || !batchTagInput.trim()}
+              onClick={() => void handleConfirmBatchAddTags()}
+              className="bg-[var(--accent)] text-white hover:opacity-90"
+            >
+              {batchTagBusy ? '保存中…' : '确认添加'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Dialog
+        open={batchDeleteOpen}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && !batchDeleting) setBatchDeleteOpen(false)
+        }}
+      >
+        <DialogContent className="sm:max-w-[400px]">
+          <DialogHeader>
+            <DialogTitle>批量删除作品</DialogTitle>
+            <DialogDescription>
+              确认永久删除选中的 {selectedIds.size} 个作品吗？该操作会同时删除数据库记录与本地文件，无法撤销。
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2 sm:gap-2">
+            <Button
+              variant="outline"
+              disabled={batchDeleting}
+              onClick={() => setBatchDeleteOpen(false)}
+            >
+              取消
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={batchDeleting}
+              onClick={() => void handleConfirmBatchDelete()}
+            >
+              {batchDeleting ? '删除中…' : `确认删除 (${selectedIds.size})`}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <Dialog
         open={Boolean(deleteTarget)}
         onOpenChange={(nextOpen) => {
@@ -1433,9 +1713,14 @@ function AuthorOptions({
   const [scrollTop, setScrollTop] = useState(0)
   const listRef = useRef<HTMLDivElement>(null)
   const filtered = useMemo(() => {
-    const keyword = search.toLowerCase()
-    return authors.filter((item) => item.nickname.toLowerCase().includes(keyword))
-  }, [authors, search])
+    const keyword = search.trim().toLowerCase()
+    if (!keyword) return authors
+    return authors.filter((item) => {
+      if (item.nickname.toLowerCase().includes(keyword)) return true
+      const creator = creatorMap.get(item.sec_uid)
+      return Boolean(creator?.remark?.toLowerCase().includes(keyword))
+    })
+  }, [authors, creatorMap, search])
   const start = Math.max(0, Math.floor(scrollTop / authorRowHeight) - authorOverscan)
   const end = Math.min(
     filtered.length,
@@ -1495,6 +1780,7 @@ function AuthorOptions({
                   <span className="h-5 w-5 rounded-full bg-[var(--accent-soft)]" />
                 )}
                 <span className="flex-1 truncate">{item.nickname}</span>
+                <RatingBadge rating={creator?.rating} size="xs" />
                 <span className="font-mono text-[11px] text-[var(--text-tertiary)]">
                   {creator?.downloaded_count ?? ''}
                 </span>

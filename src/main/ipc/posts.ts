@@ -28,8 +28,10 @@ import {
   findMediaFiles,
   fromUrlPath,
   getDownloadPath,
-  resolvePostFolder
+  resolvePostFolder,
+  toUrlPath
 } from '../services/media'
+import { extractVideoFrameCover } from '../services/download/video-cover'
 import { assertFolderName, assertSecUid } from '../utils/path-segment'
 import { checkPostFileIntegrity, cleanupFailedDownload } from '../services/download/validator'
 
@@ -57,6 +59,81 @@ export function registerPostIpc(): void {
   )
   ipcMain.handle('post:getCoverPath', (_event, secUid: string, folderName: string) =>
     findCoverFile(secUid, folderName)
+  )
+  ipcMain.handle(
+    'post:getCoverPaths',
+    (_event, items: { awemeId: string; secUid: string; folderName: string }[]) => {
+      const result: Record<string, string> = {}
+      if (!Array.isArray(items)) return result
+      for (const item of items) {
+        if (!item?.awemeId || !item?.secUid || !item?.folderName) continue
+        try {
+          const cover = findCoverFile(item.secUid, item.folderName)
+          if (cover) result[item.awemeId] = cover
+        } catch {
+          // 单个目录异常不影响整页封面加载
+        }
+      }
+      return result
+    }
+  )
+  ipcMain.handle('post:openExternal', async (_event, secUid: string, folderName: string, awemeType: number) => {
+    const media = findMediaFiles(secUid, folderName, awemeType)
+    const targetUrl =
+      media?.type === 'video' ? media.video : media?.images?.[0]
+    if (!targetUrl) {
+      throw new Error('未找到本地媒体文件（可能位于云端或已被删除）')
+    }
+    if (/^https?:\/\//i.test(targetUrl)) {
+      await shell.openExternal(targetUrl)
+      return
+    }
+    const localPath = fromUrlPath(targetUrl)
+    if (!existsSync(localPath)) {
+      throw new Error(`本地文件不存在：${localPath}`)
+    }
+    const failure = await shell.openPath(localPath)
+    if (failure) throw new Error(failure)
+  })
+  ipcMain.handle(
+    'post:setCoverAtTime',
+    async (_event, postId: number, seconds: number): Promise<string> => {
+      const post = getPostById(postId)
+      if (!post) throw new Error('作品记录不存在')
+      if (post.aweme_type === 68) throw new Error('图集作品不支持截取视频帧作为封面')
+      const folderPath = resolvePostFolder(post.sec_uid, post.folder_name)
+      if (!folderPath) throw new Error('本地作品目录不存在（云端视频暂不支持截取封面）')
+      const safeSec = Number.isFinite(seconds) && seconds >= 0 ? seconds : 0
+      const outPath = await extractVideoFrameCover(folderPath, post.aweme_id, safeSec)
+      if (!outPath) throw new Error('截取当前画面失败，请重试或换一个时间点')
+      return toUrlPath(outPath)
+    }
+  )
+  ipcMain.handle(
+    'post:batchDelete',
+    async (_event, postIds: number[]): Promise<{ deleted: number; failed: number }> => {
+      let deleted = 0
+      let failed = 0
+      if (!Array.isArray(postIds)) return { deleted, failed }
+      for (const postId of postIds) {
+        try {
+          const post = getPostById(postId)
+          if (!post) continue
+          fileSizeCache.delete(join(getDownloadPath(), post.sec_uid))
+          if (post.folder_name) {
+            const folderPath = join(getDownloadPath(), post.sec_uid, post.folder_name)
+            await rm(folderPath, { recursive: true, force: true })
+          }
+          await deleteCloudCopy(post.aweme_id)
+          deletePost(postId)
+          deleted++
+        } catch (error) {
+          console.error(`[IPC] batchDelete post ${postId} failed:`, error)
+          failed++
+        }
+      }
+      return { deleted, failed }
+    }
   )
   ipcMain.handle(
     'post:getMediaFiles',

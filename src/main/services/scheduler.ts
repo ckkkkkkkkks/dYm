@@ -103,6 +103,8 @@ function readIntSetting(key: string, fallback: number, min: number, max: number)
   return Number.isFinite(n) ? Math.min(Math.max(n, min), max) : fallback
 }
 
+const manualQueuedIds = new Set<number>()
+
 const userSyncQueue = new SyncQueue({
   concurrency: () =>
     readIntSetting(
@@ -119,10 +121,12 @@ const userSyncQueue = new SyncQueue({
       MAX_SCHEDULE_GAP_SECONDS
     ) * 1000,
   run: async (userId) => {
-    // 排队期间作者可能被删除或关掉了自动同步，以执行时的最新状态为准
+    const isManual = manualQueuedIds.delete(userId)
+    // 排队期间作者可能被删除或关掉了自动同步（手动批量同步则不受 auto_sync 限制）
     const user = getUserById(userId)
-    if (!user || !user.auto_sync) return
-    await executeUserSync(user)
+    if (!user) return
+    if (!isManual && !user.auto_sync) return
+    await executeUserSync(user, isManual ? 'manual' : 'schedule')
   }
 })
 
@@ -152,11 +156,50 @@ export function getUserSyncQueueSize(): number {
   return userSyncQueue.pendingCount
 }
 
+/** 将一批创作者加入全局限速同步队列（共用定时同步并发数与 ±50% 抖动间隔，防风控） */
+export function enqueueBatchUserSync(userIds: number[]): {
+  enqueued: number
+  skipped: number
+  pending: number
+} {
+  let enqueued = 0
+  let skipped = 0
+  for (const rawId of userIds) {
+    const id = Math.trunc(Number(rawId))
+    if (!Number.isFinite(id) || id <= 0) {
+      skipped++
+      continue
+    }
+    const user = getUserById(id)
+    if (!user || isUserSyncing(id)) {
+      skipped++
+      continue
+    }
+    manualQueuedIds.add(id)
+    if (userSyncQueue.enqueue(id)) {
+      enqueued++
+    } else {
+      skipped++
+    }
+  }
+  if (enqueued > 0) {
+    sendSchedulerLog({
+      level: 'info',
+      message: `批量同步已入队 ${enqueued} 位创作者（跳过 ${skipped} 位）`,
+      type: 'system'
+    })
+  }
+  return { enqueued, skipped, pending: userSyncQueue.pendingCount }
+}
+
 function isValidCron(expression: string): boolean {
   return cron.validate(expression)
 }
 
-async function executeUserSync(user: DbUser): Promise<void> {
+async function executeUserSync(
+  user: DbUser,
+  source: 'manual' | 'schedule' = 'schedule'
+): Promise<void> {
   if (isUserSyncing(user.id)) {
     sendSchedulerLog({
       level: 'warn',
@@ -169,13 +212,13 @@ async function executeUserSync(user: DbUser): Promise<void> {
 
   sendSchedulerLog({
     level: 'info',
-    message: '开始定时同步',
+    message: source === 'manual' ? '开始批量同步' : '开始定时同步',
     type: 'user',
     targetName: user.nickname
   })
   try {
     // startUserSync 把运行期错误收敛进返回值，只有用户不存在 / 未配 Cookie 这类前置问题才会抛
-    const result = await startUserSync(user.id, { source: 'schedule' })
+    const result = await startUserSync(user.id, { source })
     if (result.status === 'completed') {
       sendSchedulerLog({
         level: 'info',

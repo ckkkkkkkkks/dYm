@@ -10,6 +10,15 @@ import {
 } from '../database'
 import { blockCustomProtocols } from '../utils/block-protocols'
 import { getWebServerInfo } from '../services/web/server'
+import {
+  backupDatabaseToDialog,
+  exportMetadataToDialog,
+  getBackupConfig,
+  importMetadataFromDialog,
+  runRollingBackupNow,
+  saveBackupConfig
+} from '../services/backup'
+import type { BackupConfig } from '../../shared/backup'
 
 export function registerSystemIpc(): void {
   // Database IPC handlers
@@ -103,6 +112,18 @@ export function registerSystemIpc(): void {
     }
   })
   ipcMain.handle('system:getWebServerInfo', () => getWebServerInfo())
+
+  // 数据库热备份与元数据导入导出
+  ipcMain.handle('system:getBackupConfig', () => getBackupConfig())
+  ipcMain.handle(
+    'system:saveBackupConfig',
+    (_event, patch: Partial<Pick<BackupConfig, 'enabled' | 'dir' | 'keep'>>) =>
+      saveBackupConfig(patch)
+  )
+  ipcMain.handle('system:backupDatabase', () => backupDatabaseToDialog())
+  ipcMain.handle('system:runRollingBackupNow', () => runRollingBackupNow())
+  ipcMain.handle('system:exportMetadata', () => exportMetadataToDialog())
+  ipcMain.handle('system:importMetadata', () => importMetadataFromDialog())
 
   // Dashboard
   ipcMain.handle('dashboard:getOverview', () => getDashboardOverview())

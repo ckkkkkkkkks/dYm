@@ -55,6 +55,7 @@ import {
 } from './services/web/server'
 import { registerIpcHandlers } from './ipc'
 import { applyPanelRuntime, stopPanelRuntime } from './services/panel/host'
+import { maybeRunAutoBackup } from './services/backup'
 
 // 放开 Node fetch(undici)的 TLS 证书校验。
 // 原因：本地 HTTPS 代理（如 Surge）开启 MITM 解密时会注入自签名根证书，
@@ -376,6 +377,8 @@ async function bootstrap(): Promise<void> {
 
   // 初始化数据库
   initDatabase()
+  // 如开启自动滚动备份，后台非阻塞检查并执行一次每日备份
+  void maybeRunAutoBackup()
 
   // 统计启动次数（匿名，可在系统设置关闭）
   track('app_started')

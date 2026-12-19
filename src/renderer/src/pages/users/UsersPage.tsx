@@ -104,9 +104,18 @@ function CronPresetRow({
   )
 }
 
-type SortOption = 'default' | 'rating' | 'downloaded' | 'undownloaded' | 'total'
+type SortOption =
+  | 'default'
+  | 'rating'
+  | 'downloaded'
+  | 'undownloaded'
+  | 'total'
+  | 'followers'
+  | 'last_sync'
 type ShowInHomeFilter = 'all' | 'yes' | 'no'
 type AutoSyncFilter = 'all' | 'yes' | 'no'
+type LiveRecordFilter = 'all' | 'yes' | 'no'
+type EmptyCreatorFilter = 'all' | 'empty'
 type DownloadStatusFilter = 'all' | 'completed' | 'partial' | 'none'
 type PlatformFilter = 'all' | CreatorPlatform
 
@@ -142,9 +151,15 @@ export default function UsersPage() {
   const [sortBy, setSortBy] = useState<SortOption>('default')
   const [showInHomeFilter, setShowInHomeFilter] = useState<ShowInHomeFilter>('all')
   const [autoSyncFilter, setAutoSyncFilter] = useState<AutoSyncFilter>('all')
+  const [liveRecordFilter, setLiveRecordFilter] = useState<LiveRecordFilter>('all')
+  const [emptyCreatorFilter, setEmptyCreatorFilter] = useState<EmptyCreatorFilter>('all')
   const [downloadStatusFilter, setDownloadStatusFilter] = useState<DownloadStatusFilter>('all')
   const [platformFilter, setPlatformFilter] = useState<PlatformFilter>('all')
   const [ratingFilter, setRatingFilter] = useState<RatingFilter>('all')
+  const [batchSyncing, setBatchSyncing] = useState(false)
+  const [batchDeleteOpen, setBatchDeleteOpen] = useState(false)
+  const [batchDeleteFiles, setBatchDeleteFiles] = useState(false)
+  const [batchDeleteLoading, setBatchDeleteLoading] = useState(false)
   const [addForm, setAddForm] = useState<CreatorFormState>(blankCreatorForm)
   const [, setClipboardStatus] = useState<{
     detected: boolean
@@ -264,14 +279,16 @@ export default function UsersPage() {
   const filteredUsers = useMemo(() => {
     let result = users
 
-    // 文本搜索
+    // 文本搜索（支持昵称、抖音号、备注与 sec_uid）
     if (searchTerm.trim()) {
-      const term = searchTerm.toLowerCase()
+      const term = searchTerm.trim().toLowerCase()
       result = result.filter(
         (u) =>
           u.nickname?.toLowerCase().includes(term) ||
           u.unique_id?.toLowerCase().includes(term) ||
-          u.short_id?.toLowerCase().includes(term)
+          u.short_id?.toLowerCase().includes(term) ||
+          u.remark?.toLowerCase().includes(term) ||
+          u.sec_uid?.toLowerCase().includes(term)
       )
     }
 
@@ -285,6 +302,16 @@ export default function UsersPage() {
     // 自动同步筛选
     if (autoSyncFilter !== 'all') {
       result = result.filter((u) => (autoSyncFilter === 'yes' ? !!u.auto_sync : !u.auto_sync))
+    }
+
+    // 直播录制筛选
+    if (liveRecordFilter !== 'all') {
+      result = result.filter((u) => (liveRecordFilter === 'yes' ? !!u.live_record : !u.live_record))
+    }
+
+    // 空壳/无作品作者筛选（方便批量清理已注销或 0 作品记录）
+    if (emptyCreatorFilter === 'empty') {
+      result = result.filter((u) => u.downloaded_count === 0 && u.aweme_count === 0)
     }
 
     if (platformFilter !== 'all') {
@@ -332,6 +359,10 @@ export default function UsersPage() {
       })
     } else if (sortBy === 'total') {
       result = [...result].sort((a, b) => b.aweme_count - a.aweme_count)
+    } else if (sortBy === 'followers') {
+      result = [...result].sort((a, b) => (b.follower_count || 0) - (a.follower_count || 0))
+    } else if (sortBy === 'last_sync') {
+      result = [...result].sort((a, b) => (b.last_sync_at || 0) - (a.last_sync_at || 0))
     }
 
     return result
@@ -341,6 +372,8 @@ export default function UsersPage() {
     sortBy,
     showInHomeFilter,
     autoSyncFilter,
+    liveRecordFilter,
+    emptyCreatorFilter,
     downloadStatusFilter,
     platformFilter,
     ratingFilter
@@ -362,6 +395,8 @@ export default function UsersPage() {
     sortBy,
     showInHomeFilter,
     autoSyncFilter,
+    liveRecordFilter,
+    emptyCreatorFilter,
     downloadStatusFilter,
     platformFilter,
     ratingFilter
@@ -776,6 +811,50 @@ export default function UsersPage() {
     }
   }
 
+  const handleBatchSyncSelected = async (): Promise<void> => {
+    const ids = Array.from(selectedIds)
+    if (ids.length === 0 || batchSyncing) return
+    setBatchSyncing(true)
+    try {
+      const res = await window.api.sync.enqueueBatch(ids)
+      if (res.enqueued > 0) {
+        toast.success(
+          `已将 ${res.enqueued} 位创作者加入限速同步队列${res.skipped > 0 ? `（跳过 ${res.skipped} 位）` : ''}`
+        )
+        setSelectedIds(new Set())
+      } else {
+        toast.info('选中的创作者已在同步中或队列中')
+      }
+    } catch (error) {
+      toast.error(`加入批量同步失败：${(error as Error).message}`)
+    } finally {
+      setBatchSyncing(false)
+    }
+  }
+
+  const handleConfirmBatchDelete = async (): Promise<void> => {
+    const ids = Array.from(selectedIds)
+    if (ids.length === 0 || batchDeleteLoading) return
+    setBatchDeleteLoading(true)
+    try {
+      const res = await window.api.user.batchDelete(ids, batchDeleteFiles)
+      const idSet = new Set(ids)
+      if (detailUser && idSet.has(detailUser.id)) setDetailUser(null)
+      setSelectedIds(new Set())
+      setBatchDeleteOpen(false)
+      await loadUsers()
+      toast.success(
+        res.failed > 0
+          ? `已删除 ${res.deleted} 位创作者，失败 ${res.failed} 位`
+          : `已批量删除 ${res.deleted} 位创作者`
+      )
+    } catch (error) {
+      toast.error(`批量删除失败：${(error as Error).message}`)
+    } finally {
+      setBatchDeleteLoading(false)
+    }
+  }
+
   return (
     <Page>
       <PageHeader
@@ -813,10 +892,23 @@ export default function UsersPage() {
                       <Button
                         variant="outline"
                         size="sm"
+                        disabled={batchSyncing}
+                        onClick={() => void handleBatchSyncSelected()}
+                        className="border-[#0A84FF]/40 bg-[#E8F0FE] text-[#0A84FF] hover:bg-[#D2E3FC]"
+                        title="按系统同步并发与随机间隔依次同步选中创作者的新作品"
+                      >
+                        <RefreshCw
+                          className={`h-4 w-4 mr-1.5 ${batchSyncing ? 'animate-spin' : ''}`}
+                        />
+                        批量同步 ({selectedIds.size})
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
                         onClick={handleBatchCreateDownloadTask}
                         className="border-[#E5E5E7] text-[#1D1D1F]"
                       >
-                        <Download className="h-4 w-4 mr-2" />
+                        <Download className="h-4 w-4 mr-1.5" />
                         批量下载 ({selectedIds.size})
                       </Button>
                       <Button
@@ -825,10 +917,41 @@ export default function UsersPage() {
                         onClick={handleOpenBatchEdit}
                         className="border-[#E5E5E7] text-[#1D1D1F]"
                       >
-                        <Settings2 className="h-4 w-4 mr-2" />
+                        <Settings2 className="h-4 w-4 mr-1.5" />
                         批量编辑
                       </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          setBatchDeleteFiles(false)
+                          setBatchDeleteOpen(true)
+                        }}
+                        className="border-[#FF3B30]/40 text-[#FF3B30] hover:bg-[#FF3B30]/10"
+                      >
+                        <Trash2 className="h-4 w-4 mr-1.5" />
+                        批量删除 ({selectedIds.size})
+                      </Button>
                     </>
+                  )}
+                  {filteredUsers.length > 0 && filteredUsers.length !== users.length && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        const allFilteredSelected = filteredUsers.every((u) =>
+                          selectedIds.has(u.id)
+                        )
+                        setSelectedIds(
+                          allFilteredSelected ? new Set() : new Set(filteredUsers.map((u) => u.id))
+                        )
+                      }}
+                      className="border-[#E5E5E7] text-[#1D1D1F]"
+                    >
+                      {filteredUsers.every((u) => selectedIds.has(u.id))
+                        ? '取消选中筛选'
+                        : `选中当前筛选 (${filteredUsers.length})`}
+                    </Button>
                   )}
                   <Button
                     variant="outline"
@@ -853,7 +976,7 @@ export default function UsersPage() {
                   <Input
                     value={searchTerm}
                     onChange={(e) => setSearchTerm(e.target.value)}
-                    placeholder="搜索用户..."
+                    placeholder="搜索昵称、抖音号、备注或 sec_uid..."
                     className="h-10 w-full pl-9 border-[#E5E5E7] text-sm"
                   />
                 </div>
@@ -931,6 +1054,23 @@ export default function UsersPage() {
                   <option value="no">自动同步: 关闭</option>
                 </select>
                 <select
+                  value={liveRecordFilter}
+                  onChange={(e) => setLiveRecordFilter(e.target.value as LiveRecordFilter)}
+                  className="h-9 px-3 text-xs border border-[#E5E5E7] rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#0A84FF]/20"
+                >
+                  <option value="all">直播录制: 全部</option>
+                  <option value="yes">直播录制: 开启</option>
+                  <option value="no">直播录制: 关闭</option>
+                </select>
+                <select
+                  value={emptyCreatorFilter}
+                  onChange={(e) => setEmptyCreatorFilter(e.target.value as EmptyCreatorFilter)}
+                  className="h-9 px-3 text-xs border border-[#E5E5E7] rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#0A84FF]/20"
+                >
+                  <option value="all">作品记录: 全部</option>
+                  <option value="empty">仅 0 作品/空壳号</option>
+                </select>
+                <select
                   value={platformFilter}
                   onChange={(e) => setPlatformFilter(e.target.value as PlatformFilter)}
                   className="h-9 px-3 text-xs border border-[#E5E5E7] rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-[#0A84FF]/20"
@@ -973,6 +1113,8 @@ export default function UsersPage() {
                   <option value="downloaded">排序: 已下载数</option>
                   <option value="undownloaded">排序: 未下载数</option>
                   <option value="total">排序: 总作品数</option>
+                  <option value="followers">排序: 粉丝数</option>
+                  <option value="last_sync">排序: 最近同步</option>
                 </select>
               </div>
             </div>
@@ -1589,6 +1731,58 @@ export default function UsersPage() {
             <Button onClick={handleSaveBatchEdit} disabled={batchLoading}>
               {batchLoading ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : null}
               应用到 {selectedIds.size} 个用户
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Batch Delete Confirm Dialog */}
+      <Dialog
+        open={batchDeleteOpen}
+        onOpenChange={(open) => !open && !batchDeleteLoading && setBatchDeleteOpen(false)}
+      >
+        <DialogContent className="sm:max-w-[420px]">
+          <DialogHeader>
+            <DialogTitle>批量删除创作者</DialogTitle>
+            <DialogDescription>
+              确定要删除选中的{' '}
+              <span className="font-medium text-[#1D1D1F]">{selectedIds.size}</span>{' '}
+              位创作者吗？
+            </DialogDescription>
+          </DialogHeader>
+          <div className="py-4">
+            <label className="flex items-center gap-3 p-3 rounded-lg border border-[#E5E5E7] hover:bg-[#F2F2F4] cursor-pointer transition-colors">
+              <Checkbox
+                checked={batchDeleteFiles}
+                onCheckedChange={(checked) => setBatchDeleteFiles(!!checked)}
+              />
+              <div>
+                <p className="text-sm font-medium text-[#1D1D1F]">同时删除本地作品与直播录像文件</p>
+                <p className="text-xs text-[#A1A1A6] mt-0.5">
+                  勾选后会永久删除所选创作者的本地下载目录和云端副本，无法撤销
+                </p>
+              </div>
+            </label>
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => setBatchDeleteOpen(false)}
+              disabled={batchDeleteLoading}
+            >
+              取消
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => void handleConfirmBatchDelete()}
+              disabled={batchDeleteLoading}
+            >
+              {batchDeleteLoading ? (
+                <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+              ) : (
+                <Trash2 className="h-4 w-4 mr-2" />
+              )}
+              确认删除 ({selectedIds.size})
             </Button>
           </DialogFooter>
         </DialogContent>

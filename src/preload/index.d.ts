@@ -27,6 +27,12 @@ import type {
   LocalVideoRootInfo,
   LocalVideoSyncResult
 } from '../shared/local-videos'
+import type {
+  BackupConfig,
+  BackupDatabaseResult,
+  MetadataExportResult,
+  MetadataImportResult
+} from '../shared/backup'
 import type { RatingFilter } from '../shared/rating'
 import type {
   MigrationStatus,
@@ -184,6 +190,10 @@ declare global {
     getAll: () => Promise<DbUser[]>
     add: (url: string, options?: AddCreatorOptions) => Promise<AddUserResult>
     delete: (id: number, deleteFiles?: boolean) => Promise<void>
+    batchDelete: (
+      ids: number[],
+      deleteFiles?: boolean
+    ) => Promise<{ deleted: number; failed: number }>
     refresh: (id: number) => Promise<DbUser>
     batchRefresh: (
       users: { id: number; homepage_url: string; nickname: string }[]
@@ -279,6 +289,10 @@ declare global {
     isRunning: (userId: number) => Promise<boolean>
     getAnySyncing: () => Promise<number | null>
     getAllSyncing: () => Promise<number[]>
+    enqueueBatch: (
+      userIds: number[]
+    ) => Promise<{ enqueued: number; skipped: number; pending: number }>
+    getQueueSize: () => Promise<number>
     validateCron: (expression: string) => Promise<boolean>
     updateUserSchedule: (userId: number) => Promise<void>
     onProgress: (callback: (progress: SyncProgress) => void) => () => void
@@ -447,6 +461,7 @@ declare global {
     preparePlayback: (id: number) => Promise<LivePlaybackInfo>
     getDanmaku: (id: number) => Promise<DanmakuLine[]>
     openPlayer: (id: number) => Promise<void>
+    openExternal: (id: number) => Promise<void>
     deleteRecord: (id: number, deleteFiles?: boolean) => Promise<DeleteLiveRecordsResult>
     deleteRecords: (ids: number[], deleteFiles?: boolean) => Promise<DeleteLiveRecordsResult>
     revealFile: (filePath: string) => Promise<void>
@@ -509,6 +524,7 @@ declare global {
     rating?: RatingFilter
     directRatingOnly?: boolean
     analyzedOnly?: boolean
+    mediaType?: 'video' | 'images'
     keyword?: string
   }
 
@@ -518,10 +534,12 @@ declare global {
     | 'analyzed_at'
     | 'analysis_content_level'
     | 'rating'
+    | 'random'
 
   interface PostSortConfig {
     field: PostSortField
     order: 'ASC' | 'DESC'
+    seed?: number
   }
 
   interface BrokenPostInfo {
@@ -543,6 +561,12 @@ declare global {
     setRating: (id: number, rating: string) => Promise<DbPost | undefined>
     batchSetRating: (ids: number[], rating: string) => Promise<number>
     getCoverPath: (secUid: string, folderName: string) => Promise<string | null>
+    getCoverPaths: (
+      items: { awemeId: string; secUid: string; folderName: string }[]
+    ) => Promise<Record<string, string>>
+    openExternal: (secUid: string, folderName: string, awemeType: number) => Promise<void>
+    setCoverAtTime: (postId: number, seconds: number) => Promise<string>
+    batchDelete: (postIds: number[]) => Promise<{ deleted: number; failed: number }>
     getMediaFiles: (
       secUid: string,
       folderName: string,
@@ -806,6 +830,14 @@ declare global {
     openDirectoryDialog: () => Promise<string | null>
     openDataDirectory: () => Promise<void>
     openInAppBrowser: (url: string, title?: string) => Promise<void>
+    getBackupConfig: () => Promise<BackupConfig>
+    saveBackupConfig: (
+      patch: Partial<Pick<BackupConfig, 'enabled' | 'dir' | 'keep'>>
+    ) => Promise<BackupConfig>
+    backupDatabase: () => Promise<BackupDatabaseResult>
+    runRollingBackupNow: () => Promise<{ path: string; size: number }>
+    exportMetadata: () => Promise<MetadataExportResult>
+    importMetadata: () => Promise<MetadataImportResult>
   }
 
   interface UpdateInfo {

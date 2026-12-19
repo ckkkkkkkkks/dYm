@@ -1,5 +1,6 @@
 import { ipcMain, shell } from 'electron'
-import { getLiveRecords } from '../database'
+import { existsSync } from 'fs'
+import { getLiveRecordById, getLiveRecords } from '../database'
 import { deleteLiveRecords } from '../services/live/records'
 import {
   checkAndRecordUser,
@@ -33,6 +34,13 @@ export function registerLiveIpc(): void {
   // 打开独立播放窗口（左视频右弹幕）
   ipcMain.handle('live:openPlayer', (_event, id: number) => {
     createLivePlayerWindow(id)
+  })
+  ipcMain.handle('live:openExternal', async (_event, id: number) => {
+    const rec = getLiveRecordById(assertRecordId(id))
+    if (!rec || !rec.file_path) throw new Error('录制文件路径不存在')
+    if (!existsSync(rec.file_path)) throw new Error(`录制文件不存在：${rec.file_path}`)
+    const failure = await shell.openPath(rec.file_path)
+    if (failure) throw new Error(failure)
   })
   ipcMain.handle('live:deleteRecord', (_event, id: number, deleteFiles?: boolean) => {
     const result = deleteLiveRecords([assertRecordId(id)], !!deleteFiles)
