@@ -112,8 +112,8 @@ export function DuplicatesDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)}>
-      <DialogContent className="sm:max-w-[700px]">
-        <DialogHeader>
+      <DialogContent className="flex max-h-[88vh] flex-col overflow-hidden sm:max-w-[700px]">
+        <DialogHeader className="shrink-0">
           <DialogTitle className="flex items-center gap-2">
             <Copy size={16} className="text-[#0A84FF]" />
             重复视频检测与清理
@@ -133,8 +133,8 @@ export function DuplicatesDialog({
             未发现完全相同的重复视频。
           </div>
         ) : (
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--surface-muted)] px-3 py-2 text-xs">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-hidden">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--surface-muted)] px-3 py-2 text-xs">
               <span>
                 共发现 <b>{result.groups.length}</b> 组重复（多余{' '}
                 <b>{result.totalDuplicateFiles}</b> 个文件，最多可释放{' '}
@@ -165,11 +165,11 @@ export function DuplicatesDialog({
               </div>
             </div>
 
-            <div className="max-h-[46vh] space-y-2.5 overflow-y-auto pr-1">
+            <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto overflow-x-hidden pr-1">
               {result.groups.map((group) => (
                 <div
                   key={group.key}
-                  className="rounded-xl border border-[var(--border)] bg-white p-2.5"
+                  className="min-w-0 rounded-xl border border-[var(--border)] bg-white p-2.5"
                 >
                   <div className="mb-2 flex items-center justify-between text-[11px] text-[var(--text-tertiary)]">
                     <span>
@@ -183,7 +183,7 @@ export function DuplicatesDialog({
                       return (
                         <label
                           key={item.id}
-                          className={`flex cursor-pointer items-center gap-2.5 rounded-lg border px-2.5 py-1.5 text-xs transition-colors ${
+                          className={`flex min-w-0 cursor-pointer items-center gap-2.5 overflow-hidden rounded-lg border px-2.5 py-1.5 text-xs transition-colors ${
                             checked
                               ? 'border-[#FF3B30]/40 bg-[#FF3B30]/5'
                               : 'border-[var(--border)] bg-[var(--surface-muted)]/40'
@@ -202,9 +202,9 @@ export function DuplicatesDialog({
                           ) : (
                             <span className="h-9 w-14 shrink-0 rounded bg-[#1D1D1F]" />
                           )}
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5">
-                              <span className="truncate font-medium text-[var(--text-primary)]">
+                          <div className="min-w-0 flex-1 overflow-hidden">
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <span className="min-w-0 flex-1 truncate font-medium text-[var(--text-primary)]">
                                 {item.title}
                               </span>
                               {idx === 0 && (
@@ -301,15 +301,15 @@ export function MoveTargetDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)}>
-      <DialogContent className="sm:max-w-[500px]">
-        <DialogHeader>
+      <DialogContent className="flex max-h-[88vh] flex-col overflow-hidden sm:max-w-[500px]">
+        <DialogHeader className="shrink-0">
           <DialogTitle>移动 {count} 个视频到文件夹</DialogTitle>
           <DialogDescription>
             可直接点选最近使用或已有目录快速移动，也可以浏览选择任意新文件夹。
           </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-3 py-1">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-hidden py-1">
           {recentDirs.length > 0 && (
             <div className="space-y-1.5">
               <p className="text-[11px] font-medium text-[var(--text-tertiary)]">最近使用的目录</p>
@@ -344,7 +344,7 @@ export function MoveTargetDialog({
             />
           </div>
 
-          <div className="max-h-60 space-y-1 overflow-y-auto rounded-lg border border-[var(--border)] p-1.5">
+          <div className="min-h-0 max-h-60 flex-1 space-y-1 overflow-y-auto overflow-x-hidden rounded-lg border border-[var(--border)] p-1.5">
             {filteredDirs.length === 0 ? (
               <p className="py-6 text-center text-xs text-[var(--text-tertiary)]">
                 没有匹配的已有目录，可点下方按钮浏览选择其他文件夹
@@ -413,15 +413,15 @@ export function SyncRootsDialog({
 }): React.JSX.Element {
   return (
     <Dialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)}>
-      <DialogContent className="sm:max-w-[540px]">
-        <DialogHeader>
+      <DialogContent className="flex max-h-[88vh] flex-col overflow-hidden sm:max-w-[540px]">
+        <DialogHeader className="shrink-0">
           <DialogTitle>管理同步根目录</DialogTitle>
           <DialogDescription>
             点击「同步目录」时会扫描以下根目录。移除根目录只会停止后续扫描该目录，不会删除已导入记录或磁盘原文件。
           </DialogDescription>
         </DialogHeader>
 
-        <div className="max-h-72 space-y-2 overflow-y-auto py-1">
+        <div className="min-h-0 max-h-72 flex-1 space-y-2 overflow-y-auto overflow-x-hidden py-1">
           {roots.length === 0 ? (
             <p className="py-8 text-center text-xs text-[var(--text-tertiary)]">
               暂无已记住的同步根目录，点击下方按钮添加或直接导入文件夹。
@@ -527,7 +527,7 @@ export function BatchTagDialog({
           </DialogTitle>
           <DialogDescription>多个标签用空格或逗号分隔，会追加到原有手动标签中。</DialogDescription>
         </DialogHeader>
-        <div className="space-y-3 py-1">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-hidden py-1">
           <Input
             autoFocus
             value={input}

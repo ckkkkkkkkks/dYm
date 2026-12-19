@@ -298,7 +298,7 @@ export function DiskHealthDialog({
     return (
       <div
         key={video.id}
-        className={`flex items-center gap-2.5 rounded-lg border px-2.5 py-2 text-xs transition-colors ${
+        className={`flex min-w-0 items-center gap-2.5 overflow-hidden rounded-lg border px-2.5 py-2 text-xs transition-colors ${
           checked
             ? 'border-[#FF3B30]/45 bg-[#FF3B30]/5'
             : 'border-[var(--border)] bg-white hover:bg-[var(--surface-muted)]/40'
@@ -326,9 +326,12 @@ export function DiskHealthDialog({
           </span>
         </button>
 
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5">
-            <span className="truncate font-medium text-[var(--text-primary)]" title={video.title}>
+        <div className="min-w-0 flex-1 overflow-hidden">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span
+              className="min-w-0 flex-1 truncate font-medium text-[var(--text-primary)]"
+              title={video.title}
+            >
               {video.title}
             </span>
             <RatingBadge rating={video.rating} size="xs" />
@@ -338,17 +341,17 @@ export function DiskHealthDialog({
               </span>
             )}
           </div>
-          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-[var(--text-tertiary)]">
-            <span className="font-mono font-semibold text-[var(--text-primary)]">
+          <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-2 text-[11px] text-[var(--text-tertiary)]">
+            <span className="shrink-0 font-mono font-semibold text-[var(--text-primary)]">
               {video.file_size > 0 ? formatBytes(video.file_size) : '0 B'}
             </span>
-            <span>{fmtDuration(video.duration)}</span>
+            <span className="shrink-0">{fmtDuration(video.duration)}</span>
             {video.width > 0 && video.height > 0 && (
-              <span>
+              <span className="shrink-0">
                 {video.width}×{video.height}
               </span>
             )}
-            <span className="min-w-0 truncate" title={video.folder}>
+            <span className="min-w-0 flex-1 truncate" title={video.folder}>
               {folderBasename(video.folder)}
             </span>
           </div>
@@ -380,8 +383,8 @@ export function DiskHealthDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)}>
-      <DialogContent className="sm:max-w-[780px]">
-        <DialogHeader>
+      <DialogContent className="flex max-h-[88vh] flex-col overflow-hidden sm:max-w-[780px]">
+        <DialogHeader className="shrink-0">
           <DialogTitle className="flex items-center gap-2">
             <HardDrive size={16} className="text-[#0A84FF]" />
             本地视频磁盘空间体检
@@ -392,7 +395,7 @@ export function DiskHealthDialog({
         </DialogHeader>
 
         {/* 概览指标卡 */}
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <div className="grid shrink-0 grid-cols-2 gap-2 sm:grid-cols-4">
           <button
             type="button"
             onClick={() => setTab('folders')}
@@ -466,8 +469,8 @@ export function DiskHealthDialog({
 
         {/* 主内容区 */}
         {tab === 'folders' && (
-          <div className="space-y-2.5">
-            <div className="flex items-center justify-between text-xs">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2.5 overflow-hidden">
+            <div className="flex shrink-0 items-center justify-between text-xs">
               <span className="text-[var(--text-secondary)]">按磁盘占用从大到小排行</span>
               <div className="flex items-center gap-1 rounded-md bg-[var(--surface-muted)] p-0.5">
                 <button
@@ -495,7 +498,7 @@ export function DiskHealthDialog({
               </div>
             </div>
 
-            <div className="max-h-[44vh] space-y-2 overflow-y-auto pr-1">
+            <div className="min-h-0 flex-1 space-y-2 overflow-y-auto overflow-x-hidden pr-1">
               {folderStats.length === 0 ? (
                 <p className="py-10 text-center text-xs text-[var(--text-tertiary)]">
                   暂无有效本地视频目录
@@ -509,14 +512,14 @@ export function DiskHealthDialog({
                   return (
                     <div
                       key={item.path || 'root'}
-                      className="rounded-lg border border-[var(--border)] bg-white px-3 py-2 text-xs"
+                      className="min-w-0 rounded-lg border border-[var(--border)] bg-white px-3 py-2 text-xs"
                     >
-                      <div className="flex items-center gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
                         <Folder size={14} className="shrink-0 text-[#0A84FF]" />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0 flex-1 overflow-hidden">
+                          <div className="flex min-w-0 items-center justify-between gap-2">
                             <span
-                              className="truncate font-medium text-[var(--text-primary)]"
+                              className="min-w-0 flex-1 truncate font-medium text-[var(--text-primary)]"
                               title={item.path}
                             >
                               {item.name}
@@ -564,8 +567,8 @@ export function DiskHealthDialog({
         )}
 
         {tab === 'large' && (
-          <div className="space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2.5 overflow-hidden">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex flex-wrap items-center gap-1.5">
                 <div className="flex items-center gap-0.5 rounded-md bg-[var(--surface-muted)] p-0.5">
                   {(
@@ -610,7 +613,7 @@ export function DiskHealthDialog({
               )}
             </div>
 
-            <div className="max-h-[40vh] space-y-1.5 overflow-y-auto pr-1">
+            <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto overflow-x-hidden pr-1">
               {largeVideos.length === 0 ? (
                 <p className="py-10 text-center text-xs text-[var(--text-tertiary)]">
                   当前条件下没有大文件视频
@@ -623,8 +626,8 @@ export function DiskHealthDialog({
         )}
 
         {tab === 'low_quality' && (
-          <div className="space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2.5 overflow-hidden">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-0.5 rounded-md bg-[var(--surface-muted)] p-0.5">
                 <button
                   type="button"
@@ -671,7 +674,7 @@ export function DiskHealthDialog({
               )}
             </div>
 
-            <div className="max-h-[40vh] space-y-1.5 overflow-y-auto pr-1">
+            <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto overflow-x-hidden pr-1">
               {lowQualityVideos.length === 0 ? (
                 <div className="flex flex-col items-center gap-1.5 py-10 text-xs text-[var(--text-tertiary)]">
                   <Sparkles size={18} className="text-[#22C55E]" />
@@ -694,8 +697,8 @@ export function DiskHealthDialog({
         )}
 
         {tab === 'broken' && (
-          <div className="space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2.5 overflow-hidden">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-0.5 rounded-md bg-[var(--surface-muted)] p-0.5">
                 <button
                   type="button"
@@ -753,7 +756,7 @@ export function DiskHealthDialog({
               )}
             </div>
 
-            <div className="max-h-[40vh] space-y-1.5 overflow-y-auto pr-1">
+            <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto overflow-x-hidden pr-1">
               {brokenVideos.length === 0 ? (
                 <div className="flex flex-col items-center gap-1.5 py-10 text-xs text-[var(--text-tertiary)]">
                   <Sparkles size={18} className="text-[#22C55E]" />
@@ -777,19 +780,19 @@ export function DiskHealthDialog({
 
         {/* 底部清理操作区（目录排行页仅展示关闭） */}
         {tab !== 'folders' && currentList.length > 0 && (
-          <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface-muted)]/60 px-3 py-2 text-xs">
+          <label className="flex shrink-0 cursor-pointer items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface-muted)]/60 px-3 py-2 text-xs">
             <Checkbox
               checked={deleteDisk}
               onCheckedChange={(c) => setDeleteDisk(Boolean(c))}
             />
             <AlertTriangle size={13} className="shrink-0 text-[#FF9500]" />
-            <span>
+            <span className="min-w-0 flex-1">
               同时永久删除磁盘上的原视频文件（谨慎勾选，无法撤销；不勾选则仅从列表移出）
             </span>
           </label>
         )}
 
-        <DialogFooter className="gap-2 sm:gap-2">
+        <DialogFooter className="shrink-0 gap-2 sm:gap-2">
           <Button variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>
             关闭
           </Button>
