@@ -14,6 +14,7 @@ import {
   FolderInput,
   FolderOpen,
   FolderPlus,
+  HardDrive,
   LayoutGrid,
   Loader2,
   Pencil,
@@ -63,6 +64,7 @@ import {
   MoveTargetDialog,
   SyncRootsDialog
 } from './LocalVideoDialogs'
+import { DiskHealthDialog } from './DiskHealthDialog'
 import { LocalVideoPlayerModal } from './LocalVideoPlayerModal'
 import { ANALYSIS_STAGE_LABELS, type AnalysisStage } from '@shared/analysis'
 import {
@@ -226,10 +228,11 @@ export default function LocalVideosPage(): React.JSX.Element {
   const [renameInput, setRenameInput] = useState('')
   const [renaming, setRenaming] = useState(false)
 
-  // 新增弹窗：重复检测、快捷移动、同步根目录管理、批量标签
+  // 新增弹窗：重复检测、磁盘空间体检、快捷移动、同步根目录管理、批量标签
   const [duplicatesOpen, setDuplicatesOpen] = useState(false)
   const [duplicatesLoading, setDuplicatesLoading] = useState(false)
   const [duplicateResult, setDuplicateResult] = useState<LocalVideoDuplicateScanResult | null>(null)
+  const [healthOpen, setHealthOpen] = useState(false)
 
   const [recentMoveDirs, setRecentMoveDirs] = useState<string[]>(() => loadRecentMoveDirs())
   const [movePrompt, setMovePrompt] = useState<{ ids: number[] } | null>(null)
@@ -924,6 +927,27 @@ export default function LocalVideosPage(): React.JSX.Element {
     }
   }
 
+  const handleRemoveFromHealth = async (ids: number[], deleteDisk: boolean): Promise<void> => {
+    try {
+      const count = await window.api.localVideos.remove(ids, deleteDisk)
+      const idSet = new Set(ids)
+      setVideos((prev) => prev.filter((v) => !idSet.has(v.id)))
+      setSelectedIds((prev) => {
+        const next = new Set(prev)
+        ids.forEach((id) => next.delete(id))
+        return next
+      })
+      if (activeVideoId !== null && idSet.has(activeVideoId)) {
+        setActiveVideoId(null)
+      }
+      toast.success(
+        deleteDisk ? `已永久删除 ${count} 个视频文件` : `已从列表移出 ${count} 个视频`
+      )
+    } catch (error) {
+      toast.error(`清理失败：${(error as Error).message}`)
+    }
+  }
+
   // 同步根目录管理
   const refreshRoots = useCallback(async (): Promise<void> => {
     try {
@@ -1404,6 +1428,17 @@ export default function LocalVideosPage(): React.JSX.Element {
             >
               <Copy size={13} />
               查找重复
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={videos.length === 0}
+              onClick={() => setHealthOpen(true)}
+              className="h-8 gap-1.5 border-[var(--border)] text-xs"
+              title="查看各目录磁盘占用、超大视频、低清/极短片段与异常失效记录"
+            >
+              <HardDrive size={13} />
+              空间体检
             </Button>
             {analyzingCount > 0 ? (
               <Button
@@ -2064,6 +2099,29 @@ export default function LocalVideosPage(): React.JSX.Element {
         result={duplicateResult}
         onRescan={() => void scanDuplicates()}
         onRemove={handleRemoveDuplicates}
+      />
+
+      {/* 磁盘空间体检（目录排行 / 大文件 / 低画质 / 异常清理） */}
+      <DiskHealthDialog
+        open={healthOpen}
+        onOpenChange={setHealthOpen}
+        videos={videos}
+        onEnterFolder={(path) => {
+          clearAllFilters()
+          enterFolder(path)
+        }}
+        onPlayVideo={(id) => setActiveVideoId(id)}
+        onOpenExternal={(id) =>
+          void window.api.localVideos
+            .openExternal(id)
+            .catch((e) => toast.error(`打开外部播放器失败：${(e as Error).message}`))
+        }
+        onOpenFolder={(id) =>
+          void window.api.localVideos
+            .openFolder(id)
+            .catch((e) => toast.error((e as Error).message))
+        }
+        onRemove={handleRemoveFromHealth}
       />
 
       {/* 快捷移动到文件夹弹窗 */}
