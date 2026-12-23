@@ -122,6 +122,7 @@ export interface IncompatibleLocalVideoItem {
   title: string
   folder: string
   file_path: string
+  file_url_path: string
   cover_url_path: string
   file_size: number
   duration: number

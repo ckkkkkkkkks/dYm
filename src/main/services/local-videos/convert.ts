@@ -164,10 +164,10 @@ function classifyCodecCompatibility(
     is8Bit420 &&
     !/high 10|high 4:2:2|high 4:4:4/i.test(videoProfile)
 
-  const allowHevc8 = caps ? caps.hevc8Bit : true
+  const allowHevc8 = caps ? caps.hevc8Bit : false
   const allowHevc10 = caps ? caps.hevc10Bit : false
-  const allowVp9 = caps ? caps.vp9 : true
-  const allowAv1 = caps ? caps.av1 : true
+  const allowVp9 = caps ? caps.vp9 : false
+  const allowAv1 = caps ? caps.av1 : false
 
   const videoPlayableInMp4 =
     is8BitH264 ||
@@ -797,6 +797,7 @@ export async function scanIncompatibleLocalVideos(
         title: row.title,
         folder: row.folder,
         file_path: row.file_path,
+        file_url_path: toUrlPath(row.file_path),
         cover_url_path: row.cover_path ? toUrlPath(row.cover_path) : '',
         file_size: row.file_size,
         duration,

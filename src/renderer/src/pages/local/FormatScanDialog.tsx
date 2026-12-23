@@ -5,6 +5,7 @@ import {
   Film,
   FolderOpen,
   Loader2,
+  Play,
   RefreshCw,
   ScanSearch,
   Search,
@@ -50,13 +51,17 @@ export function FormatScanDialog({
   onOpenChange,
   scanning,
   scanProgress,
+  verifyingText,
+  verifiedPlayableFormats,
   result,
   convertMap,
   convertedDoneIds,
   onStartScan,
   onStopScan,
+  onVerifyAllItems,
   onConvertIds,
   onStopConvert,
+  onPlayVideo,
   onOpenExternal,
   onOpenFolder
 }: {
@@ -64,13 +69,17 @@ export function FormatScanDialog({
   onOpenChange: (open: boolean) => void
   scanning: boolean
   scanProgress: { scanned: number; total: number; found: number } | null
+  verifyingText: string
+  verifiedPlayableFormats: string[]
   result: IncompatibleScanResult | null
   convertMap: Record<number, { percent: number; detail: string }>
   convertedDoneIds: Set<number>
   onStartScan: (forceRescan?: boolean) => void
   onStopScan: () => void
+  onVerifyAllItems: () => void
   onConvertIds: (ids: number[], replaceOriginal: boolean) => Promise<void>
   onStopConvert: () => void
+  onPlayVideo: (id: number) => void
   onOpenExternal: (id: number) => void
   onOpenFolder: (id: number) => void
 }): React.JSX.Element {
@@ -175,31 +184,39 @@ export function FormatScanDialog({
           </DialogDescription>
         </DialogHeader>
 
-        {scanning ? (
+        {scanning || verifyingText ? (
           <div className="flex flex-col items-center justify-center gap-3 py-10 text-xs text-[var(--text-secondary)]">
             <Loader2 size={24} className="animate-spin text-[#0A84FF]" />
             <div className="w-full max-w-md space-y-1.5 text-center">
               <p className="text-sm font-medium text-[var(--text-primary)]">
-                正在扫描本地视频编码…
+                {verifyingText ? '正在用内置播放器实测可播性…' : '正在读取本地视频编码…'}
               </p>
-              <p className="text-xs text-[var(--text-tertiary)]">
-                已检测 {scanProgress?.scanned ?? 0} / {scanProgress?.total ?? 0} 个 · 已发现{' '}
-                <b className="text-[#C96B00]">{scanProgress?.found ?? 0}</b> 个非通用格式
-              </p>
-              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-muted)]">
-                <div
-                  className="h-full rounded-full bg-[#0A84FF] transition-all duration-200"
-                  style={{ width: `${Math.max(3, scanPct)}%` }}
-                />
-              </div>
-              <p className="text-[11px] text-[var(--text-tertiary)]">
-                已检测的编码已实时缓存，随时停止下次也会接着扫
-              </p>
+              {verifyingText ? (
+                <p className="text-xs text-[var(--text-tertiary)]">{verifyingText}</p>
+              ) : (
+                <>
+                  <p className="text-xs text-[var(--text-tertiary)]">
+                    已检测 {scanProgress?.scanned ?? 0} / {scanProgress?.total ?? 0} 个 · 待实测{' '}
+                    <b className="text-[#C96B00]">{scanProgress?.found ?? 0}</b> 个
+                  </p>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-muted)]">
+                    <div
+                      className="h-full rounded-full bg-[#0A84FF] transition-all duration-200"
+                      style={{ width: `${Math.max(3, scanPct)}%` }}
+                    />
+                  </div>
+                  <p className="text-[11px] text-[var(--text-tertiary)]">
+                    已检测的编码已缓存在本地数据库，无需重复扫盘
+                  </p>
+                </>
+              )}
             </div>
-            <Button variant="outline" size="sm" onClick={onStopScan} className="gap-1.5 text-xs">
-              <Square size={12} />
-              停止扫描（查看已检出结果）
-            </Button>
+            {scanning && (
+              <Button variant="outline" size="sm" onClick={onStopScan} className="gap-1.5 text-xs">
+                <Square size={12} />
+                停止扫描（查看已检出结果）
+              </Button>
+            )}
           </div>
         ) : !result ? (
           <div className="py-10 text-center text-xs text-[var(--text-tertiary)]">准备扫描…</div>
@@ -210,8 +227,13 @@ export function FormatScanDialog({
               所有已扫描视频均为通用兼容格式！
             </p>
             <p className="text-xs text-[var(--text-tertiary)]">
-              已检查 {result.scanned} / {result.total} 个视频，均支持内置播放器直接播放。
+              已检查 {result.scanned} / {result.total} 个视频，均可在本机内置播放器直接播放。
             </p>
+            {verifiedPlayableFormats.length > 0 && (
+              <p className="max-w-lg text-[11px] text-[var(--text-tertiary)]">
+                已实测通过并自动排除：{verifiedPlayableFormats.join('、')}
+              </p>
+            )}
             <Button
               variant="outline"
               size="sm"
@@ -239,6 +261,14 @@ export function FormatScanDialog({
                 </span>
               </div>
               <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={onVerifyAllItems}
+                  className="font-medium text-[#0A84FF] hover:underline"
+                  title="用隐藏播放器逐个试播当前列表里的每一条视频，把实际能播的彻底剔除"
+                >
+                  逐条实测过滤
+                </button>
                 {result.canceled && (
                   <button
                     type="button"
@@ -257,6 +287,12 @@ export function FormatScanDialog({
                 </button>
               </div>
             </div>
+
+            {verifiedPlayableFormats.length > 0 && (
+              <div className="shrink-0 truncate rounded-md bg-[#22C55E]/10 px-2.5 py-1 text-[11px] text-[#15803D]">
+                已通过本机播放器实测并自动跳过可播格式：{verifiedPlayableFormats.join('、')}
+              </div>
+            )}
 
             {/* 分类切换 + 搜索 + 快捷勾选 */}
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 text-xs">
@@ -425,6 +461,17 @@ export function FormatScanDialog({
                     </div>
 
                     <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        title="内置播放器试播"
+                        onClick={() => {
+                          onOpenChange(false)
+                          onPlayVideo(item.id)
+                        }}
+                        className="grid h-7 w-7 place-items-center rounded-md border border-[var(--border)] bg-white text-[var(--text-secondary)] hover:border-[#0A84FF]/40 hover:text-[#0A84FF]"
+                      >
+                        <Play size={12} className="ml-0.5" />
+                      </button>
                       <button
                         type="button"
                         title="用本机默认播放器打开"

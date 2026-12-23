@@ -78,10 +78,10 @@ import {
   type RatingFilter
 } from '@shared/rating'
 import type {
+  IncompatibleLocalVideoItem,
   IncompatibleScanResult,
   LocalVideoDuplicateScanResult,
   LocalVideoItem,
-  LocalVideoPlaybackCaps,
   LocalVideoRootInfo
 } from '@shared/local-videos'
 
@@ -169,44 +169,65 @@ function isValidSortField(val: string | null): val is VideoSortField {
   return VIDEO_SORT_OPTIONS.some((o) => o.value === val)
 }
 
-/** 实测当前本机内置播放器对 HEVC / VP9 / AV1 的真实解码能力，避免把能正常播放的 MP4 误判为需转码 */
-async function detectBrowserPlaybackCaps(): Promise<LocalVideoPlaybackCaps> {
-  const testCodec = async (contentTypes: string[]): Promise<boolean> => {
-    const v = document.createElement('video')
-    for (const contentType of contentTypes) {
-      if (v.canPlayType(contentType) !== '') return true
+const SILENT_BROWSER_AUDIO_CODECS = new Set([
+  'ac3',
+  'eac3',
+  'dts',
+  'truehd',
+  'mlp',
+  'wmav1',
+  'wmav2',
+  'wmapro',
+  'alac',
+  'amr_nb',
+  'amr_wb'
+])
+
+/** 用真实的隐藏 <video> 标签实测本机内置播放器能否解出画面（测试后立即释放文件句柄） */
+function testVideoPlayableInBrowser(fileUrlPath: string, timeoutMs = 3500): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    const el = document.createElement('video')
+    el.muted = true
+    el.playsInline = true
+    el.preload = 'auto'
+    let settled = false
+
+    const finish = (ok: boolean): void => {
+      if (settled) return
+      settled = true
+      window.clearTimeout(timer)
+      el.onloadeddata = null
+      el.onerror = null
       try {
-        if (navigator.mediaCapabilities?.decodingInfo) {
-          const info = await navigator.mediaCapabilities.decodingInfo({
-            type: 'file',
-            video: {
-              contentType,
-              width: 1920,
-              height: 1080,
-              bitrate: 4_000_000,
-              framerate: 30
-            }
-          })
-          if (info.supported) return true
-        }
+        el.pause()
+        el.removeAttribute('src')
+        el.load()
       } catch {
         /* ignore */
       }
+      resolve(ok)
     }
-    return false
-  }
 
-  const [hevc8Bit, hevc10Bit, vp9, av1] = await Promise.all([
-    testCodec([
-      'video/mp4; codecs="hvc1.1.6.L93.B0"',
-      'video/mp4; codecs="hev1.1.6.L93.B0"',
-      'video/mp4; codecs="hvc1"'
-    ]),
-    testCodec(['video/mp4; codecs="hvc1.2.4.L120.B0"', 'video/mp4; codecs="hev1.2.4.L120.B0"']),
-    testCodec(['video/mp4; codecs="vp09.00.10.08"', 'video/webm; codecs="vp9"']),
-    testCodec(['video/mp4; codecs="av01.0.04M.08"'])
-  ])
-  return { hevc8Bit, hevc10Bit, vp9, av1 }
+    const timer = window.setTimeout(() => finish(false), timeoutMs)
+    el.onloadeddata = () => {
+      finish(el.videoWidth > 0 && el.videoHeight > 0)
+    }
+    el.onerror = () => finish(false)
+    el.src = toMediaSrc(fileUrlPath)
+  })
+}
+
+function formatProfileKey(item: IncompatibleLocalVideoItem): string {
+  return `${item.ext}|${item.videoCodec}|${item.audioCodec}|${item.pixFmt}`
+}
+
+function formatProfileLabel(item: IncompatibleLocalVideoItem): string {
+  const parts = [`.${item.ext || '?'}`]
+  if (item.videoCodec) {
+    parts.push(`${item.videoCodec.toUpperCase()}${item.pixFmt ? `/${item.pixFmt}` : ''}`)
+  }
+  if (item.audioCodec) parts.push(item.audioCodec.toUpperCase())
+  return parts.join(' ')
 }
 
 export default function LocalVideosPage(): React.JSX.Element {
@@ -290,6 +311,8 @@ export default function LocalVideosPage(): React.JSX.Element {
     found: number
   } | null>(null)
   const [formatScanResult, setFormatScanResult] = useState<IncompatibleScanResult | null>(null)
+  const [formatVerifyingText, setFormatVerifyingText] = useState('')
+  const [verifiedPlayableFormats, setVerifiedPlayableFormats] = useState<string[]>([])
   const [convertedDoneIds, setConvertedDoneIds] = useState<Set<number>>(new Set())
 
   const [recentMoveDirs, setRecentMoveDirs] = useState<string[]>(() => loadRecentMoveDirs())
@@ -1241,17 +1264,119 @@ export default function LocalVideosPage(): React.JSX.Element {
   const runFormatScan = useCallback(async (forceRescan = false): Promise<void> => {
     setFormatScanning(true)
     setFormatScanProgress(null)
+    setFormatVerifyingText('')
+    setVerifiedPlayableFormats([])
     setConvertedDoneIds(new Set())
     try {
-      const caps = await detectBrowserPlaybackCaps()
-      const res = await window.api.localVideos.scanIncompatible(forceRescan, caps)
-      setFormatScanResult(res)
+      // 1) 从 SQLite 编码缓存秒级拉出所有非标准 8-bit H.264 MP4 候选（绝不重扫已缓存的 8000 条）
+      const raw = await window.api.localVideos.scanIncompatible(forceRescan)
+      setFormatScanning(false)
+
+      if (raw.items.length === 0) {
+        setFormatScanResult(raw)
+        return
+      }
+
+      // 2) 按「封装 + 视频编码 + 音频编码 + 色深」去重，每种格式抽样 1 个用真实隐藏 <video> 实测能否播放
+      const sampleByProfile = new Map<string, IncompatibleLocalVideoItem>()
+      for (const item of raw.items) {
+        if (!item.videoCodec) continue
+        if (item.audioCodec && SILENT_BROWSER_AUDIO_CODECS.has(item.audioCodec.toLowerCase())) {
+          continue
+        }
+        const key = formatProfileKey(item)
+        if (!sampleByProfile.has(key)) sampleByProfile.set(key, item)
+      }
+
+      const entries = Array.from(sampleByProfile.entries())
+      const playableKeys = new Set<string>()
+      const playableLabels: string[] = []
+      let tested = 0
+      const concurrency = 4
+      let cursor = 0
+
+      if (entries.length > 0) {
+        setFormatVerifyingText(`正在抽样实测 ${entries.length} 种编码组合（0 / ${entries.length}）…`)
+        await Promise.all(
+          Array.from({ length: Math.min(concurrency, entries.length) }, async () => {
+            while (cursor < entries.length) {
+              const [key, sample] = entries[cursor++]
+              const ok = await testVideoPlayableInBrowser(sample.file_url_path)
+              tested++
+              setFormatVerifyingText(
+                `正在抽样实测 ${entries.length} 种编码组合（${tested} / ${entries.length}）…`
+              )
+              if (ok) {
+                playableKeys.add(key)
+                playableLabels.push(formatProfileLabel(sample))
+              }
+            }
+          })
+        )
+      }
+
+      const filtered = raw.items.filter((item) => !playableKeys.has(formatProfileKey(item)))
+      const remuxCount = filtered.filter((i) => i.recommendedMode === 'remux').length
+      setVerifiedPlayableFormats(playableLabels)
+      setFormatScanResult({
+        ...raw,
+        items: filtered,
+        remuxCount,
+        transcodeCount: filtered.length - remuxCount
+      })
     } catch (error) {
       toast.error(`扫描不兼容格式失败：${(error as Error).message}`)
     } finally {
       setFormatScanning(false)
+      setFormatVerifyingText('')
     }
   }, [])
+
+  /** 逐条用真实隐藏 <video> 试播当前结果中的每一条，把能正常出画的彻底剔除 */
+  const handleVerifyAllFormatItems = useCallback(async (): Promise<void> => {
+    if (!formatScanResult || formatScanResult.items.length === 0) return
+    const list = formatScanResult.items.filter((i) => !convertedDoneIds.has(i.id))
+    if (list.length === 0) return
+
+    const playableIds = new Set<number>()
+    let tested = 0
+    let cursor = 0
+    setFormatVerifyingText(`正在逐条实测可播性（0 / ${list.length}）…`)
+    try {
+      await Promise.all(
+        Array.from({ length: Math.min(4, list.length) }, async () => {
+          while (cursor < list.length) {
+            const item = list[cursor++]
+            const audioUnsafe =
+              item.audioCodec && SILENT_BROWSER_AUDIO_CODECS.has(item.audioCodec.toLowerCase())
+            if (!audioUnsafe) {
+              const ok = await testVideoPlayableInBrowser(item.file_url_path)
+              if (ok) playableIds.add(item.id)
+            }
+            tested++
+            setFormatVerifyingText(
+              `正在逐条实测可播性（${tested} / ${list.length}，已排除 ${playableIds.size} 个可播）…`
+            )
+          }
+        })
+      )
+      const remaining = formatScanResult.items.filter((item) => !playableIds.has(item.id))
+      const remuxCount = remaining.filter((i) => i.recommendedMode === 'remux').length
+      setFormatScanResult({
+        ...formatScanResult,
+        items: remaining,
+        remuxCount,
+        transcodeCount: remaining.length - remuxCount
+      })
+      toast.success(
+        playableIds.size > 0
+          ? `实测完成：已排除 ${playableIds.size} 个可正常播放的视频，剩余 ${remaining.length} 个确实需转换`
+          : '实测完成：列表中剩余视频均无法直接播放'
+      )
+    } finally {
+      setFormatVerifyingText('')
+    }
+  }, [formatScanResult, convertedDoneIds])
 
   const openFormatScanDialog = (): void => {
     setFormatScanOpen(true)
@@ -2322,13 +2447,17 @@ export default function LocalVideosPage(): React.JSX.Element {
         }}
         scanning={formatScanning}
         scanProgress={formatScanProgress}
+        verifyingText={formatVerifyingText}
+        verifiedPlayableFormats={verifiedPlayableFormats}
         result={formatScanResult}
         convertMap={convertMap}
         convertedDoneIds={convertedDoneIds}
         onStartScan={(force) => void runFormatScan(Boolean(force))}
         onStopScan={() => void window.api.localVideos.stopScanIncompatible()}
+        onVerifyAllItems={() => void handleVerifyAllFormatItems()}
         onConvertIds={handleConvertIds}
         onStopConvert={() => void handleStopConvert()}
+        onPlayVideo={(id) => setActiveVideoId(id)}
         onOpenExternal={(id) =>
           void window.api.localVideos
             .openExternal(id)
