@@ -171,7 +171,7 @@ export function FormatScanDialog({
             不兼容格式检测与批量转换
           </DialogTitle>
           <DialogDescription>
-            自动扫描全库非通用格式（HEVC / 10-bit / AC-3 / .MOV / .MKV 等），探测结果自动缓存在本地，后续再次检测几乎秒完成。
+            按当前本机内置播放器的实际解码能力，自动筛出真正播放不了的视频（已扫描过的 8000+ 条记录直接读取本地编码缓存，秒级出结果，无需重扫）。
           </DialogDescription>
         </DialogHeader>
 

@@ -81,6 +81,7 @@ import type {
   IncompatibleScanResult,
   LocalVideoDuplicateScanResult,
   LocalVideoItem,
+  LocalVideoPlaybackCaps,
   LocalVideoRootInfo
 } from '@shared/local-videos'
 
@@ -166,6 +167,46 @@ function saveRecentMoveDir(dir: string, prev: string[]): string[] {
 
 function isValidSortField(val: string | null): val is VideoSortField {
   return VIDEO_SORT_OPTIONS.some((o) => o.value === val)
+}
+
+/** 实测当前本机内置播放器对 HEVC / VP9 / AV1 的真实解码能力，避免把能正常播放的 MP4 误判为需转码 */
+async function detectBrowserPlaybackCaps(): Promise<LocalVideoPlaybackCaps> {
+  const testCodec = async (contentTypes: string[]): Promise<boolean> => {
+    const v = document.createElement('video')
+    for (const contentType of contentTypes) {
+      if (v.canPlayType(contentType) !== '') return true
+      try {
+        if (navigator.mediaCapabilities?.decodingInfo) {
+          const info = await navigator.mediaCapabilities.decodingInfo({
+            type: 'file',
+            video: {
+              contentType,
+              width: 1920,
+              height: 1080,
+              bitrate: 4_000_000,
+              framerate: 30
+            }
+          })
+          if (info.supported) return true
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+    return false
+  }
+
+  const [hevc8Bit, hevc10Bit, vp9, av1] = await Promise.all([
+    testCodec([
+      'video/mp4; codecs="hvc1.1.6.L93.B0"',
+      'video/mp4; codecs="hev1.1.6.L93.B0"',
+      'video/mp4; codecs="hvc1"'
+    ]),
+    testCodec(['video/mp4; codecs="hvc1.2.4.L120.B0"', 'video/mp4; codecs="hev1.2.4.L120.B0"']),
+    testCodec(['video/mp4; codecs="vp09.00.10.08"', 'video/webm; codecs="vp9"']),
+    testCodec(['video/mp4; codecs="av01.0.04M.08"'])
+  ])
+  return { hevc8Bit, hevc10Bit, vp9, av1 }
 }
 
 export default function LocalVideosPage(): React.JSX.Element {
@@ -1202,7 +1243,8 @@ export default function LocalVideosPage(): React.JSX.Element {
     setFormatScanProgress(null)
     setConvertedDoneIds(new Set())
     try {
-      const res = await window.api.localVideos.scanIncompatible(forceRescan)
+      const caps = await detectBrowserPlaybackCaps()
+      const res = await window.api.localVideos.scanIncompatible(forceRescan, caps)
       setFormatScanResult(res)
     } catch (error) {
       toast.error(`扫描不兼容格式失败：${(error as Error).message}`)

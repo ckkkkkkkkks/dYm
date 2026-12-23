@@ -25,6 +25,7 @@ import type {
   LocalVideoImportResult,
   LocalVideoItem,
   LocalVideoMoveResult,
+  LocalVideoPlaybackCaps,
   LocalVideoProgressEvent,
   LocalVideoRenameFolderResult,
   LocalVideoRootInfo,
@@ -978,7 +979,10 @@ declare global {
     ) => Promise<LocalVideoConvertStartResult>
     stopConvert: () => Promise<void>
     getConvertingIds: () => Promise<number[]>
-    scanIncompatible: (forceRescan?: boolean) => Promise<IncompatibleScanResult>
+    scanIncompatible: (
+      forceRescan?: boolean,
+      caps?: LocalVideoPlaybackCaps
+    ) => Promise<IncompatibleScanResult>
     stopScanIncompatible: () => Promise<void>
     getPathForFile: (file: File) => string
     onProgress: (callback: (event: LocalVideoProgressEvent) => void) => () => void

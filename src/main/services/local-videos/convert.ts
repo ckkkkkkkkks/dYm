@@ -28,6 +28,7 @@ import type {
   IncompatibleScanResult,
   LocalVideoCodecInfo,
   LocalVideoConvertStartResult,
+  LocalVideoPlaybackCaps,
   LocalVideoProgressEvent
 } from '../../../shared/local-videos'
 
@@ -142,7 +143,8 @@ function classifyCodecCompatibility(
   videoCodecRaw: string,
   audioCodecRaw: string,
   pixFmtRaw: string,
-  videoProfile = ''
+  videoProfile = '',
+  caps?: LocalVideoPlaybackCaps
 ): {
   compatible: boolean
   recommendedMode: 'remux' | 'transcode'
@@ -154,10 +156,25 @@ function classifyCodecCompatibility(
     (audioCodecRaw || '').toLowerCase() === 'none' ? '' : (audioCodecRaw || '').toLowerCase()
   const pixFmt = (pixFmtRaw || '').toLowerCase()
 
+  const is8Bit420 = !pixFmt || pixFmt === 'yuv420p' || pixFmt === 'yuvj420p'
+  const is10Bit420 = pixFmt === 'yuv420p10le' || pixFmt === 'yuv420p10be' || pixFmt === 'p010le'
+
   const is8BitH264 =
     videoCodec === 'h264' &&
-    (!pixFmt || pixFmt === 'yuv420p' || pixFmt === 'yuvj420p') &&
+    is8Bit420 &&
     !/high 10|high 4:2:2|high 4:4:4/i.test(videoProfile)
+
+  const allowHevc8 = caps ? caps.hevc8Bit : true
+  const allowHevc10 = caps ? caps.hevc10Bit : false
+  const allowVp9 = caps ? caps.vp9 : true
+  const allowAv1 = caps ? caps.av1 : true
+
+  const videoPlayableInMp4 =
+    is8BitH264 ||
+    (videoCodec === 'hevc' && is8Bit420 && allowHevc8) ||
+    (videoCodec === 'hevc' && is10Bit420 && allowHevc10) ||
+    ((videoCodec === 'vp9' || videoCodec === 'vp8') && allowVp9) ||
+    (videoCodec === 'av1' && allowAv1)
 
   const audioCompat = !audioCodec || BROWSER_AUDIO_CODECS.has(audioCodec)
   const isWebmCompat =
@@ -165,28 +182,26 @@ function classifyCodecCompatibility(
     (videoCodec === 'vp8' || videoCodec === 'vp9' || videoCodec === 'av1') &&
     (!audioCodec || audioCodec === 'opus' || audioCodec === 'vorbis')
 
-  const compatible = (ext === '.mp4' && is8BitH264 && audioCompat) || isWebmCompat
-  const recommendedMode: 'remux' | 'transcode' = is8BitH264 ? 'remux' : 'transcode'
+  const isMp4Container = ext === '.mp4' || ext === '.m4v'
+  const compatible = (isMp4Container && videoPlayableInMp4 && audioCompat) || isWebmCompat
+  // 只有视频流本身已被当前内置播放器支持（8-bit H.264 或支持的 HEVC/VP9/AV1）且只需换容器/转音轨时才走极速无损转封装
+  const canRemux = is8BitH264 || (videoCodec === 'hevc' && is8Bit420 && allowHevc8)
+  const recommendedMode: 'remux' | 'transcode' = canRemux ? 'remux' : 'transcode'
 
   let diagnosis: string
   if (!videoCodec || videoCodec === 'unknown') {
     diagnosis = '未检测到有效视频流，文件可能已损坏或为纯音频'
-  } else if (videoCodec === 'hevc') {
-    diagnosis = `H.265 / HEVC（${pixFmt || '未知色深'}），Windows 浏览器内核常无法解码`
+  } else if (videoCodec === 'hevc' && !videoPlayableInMp4) {
+    diagnosis = `H.265 / HEVC（${pixFmt || '未知色深'}）当前内置播放器不支持解码，需转 H.264`
   } else if (videoCodec === 'h264' && !is8BitH264) {
-    diagnosis = `H.264 非 8-bit（${pixFmt || videoProfile}），浏览器仅支持 yuv420p`
-  } else if (
-    videoCodec !== 'h264' &&
-    videoCodec !== 'vp8' &&
-    videoCodec !== 'vp9' &&
-    videoCodec !== 'av1'
-  ) {
-    diagnosis = `视频编码 ${videoCodec.toUpperCase()}（${pixFmt || '默认'}），浏览器不支持直接播放`
+    diagnosis = `H.264 非 8-bit（${pixFmt || videoProfile}），浏览器仅支持 8-bit yuv420p`
+  } else if (!videoPlayableInMp4) {
+    diagnosis = `视频编码 ${videoCodec.toUpperCase()}（${pixFmt || '默认'}），内置播放器不支持直接解码`
   } else if (!audioCompat) {
     diagnosis = `音轨 ${audioCodec.toUpperCase()} 不兼容（可无损保留画面、仅转音频）`
-  } else if (ext !== '.mp4' && !isWebmCompat) {
+  } else if (!isMp4Container && !isWebmCompat) {
     diagnosis = `${ext.toUpperCase()} 封装（内含 ${videoCodec.toUpperCase()}），${
-      is8BitH264 ? '可几秒极速无损转封装为 MP4' : '需转为通用 H.264 MP4'
+      canRemux ? '可几秒极速无损转封装为 MP4' : '需转为通用 H.264 MP4'
     }`
   } else {
     diagnosis = `编码 ${videoCodec.toUpperCase()}${pixFmt ? ` (${pixFmt})` : ''}${audioCodec ? ` + ${audioCodec.toUpperCase()}` : ''}`
@@ -441,6 +456,8 @@ async function convertSingleLocalVideo(
     : ['-an']
 
   let succeeded = false
+  let outputVideoCodec = 'h264'
+  let outputPixFmt = 'yuv420p'
   try {
     if (codecInfo.recommendedMode === 'remux') {
       emit({ convertPercent: 5, convertDetail: '极速无损转封装中…' })
@@ -454,6 +471,7 @@ async function convertSingleLocalVideo(
             ...(codecInfo.audioCodec ? ['-map', '0:a:0?'] : []),
             '-c:v',
             'copy',
+            ...(codecInfo.videoCodec === 'hevc' ? ['-tag:v', 'hvc1'] : []),
             ...audioArgs,
             '-movflags',
             '+faststart',
@@ -464,6 +482,8 @@ async function convertSingleLocalVideo(
           (pct) => emit({ convertPercent: pct, convertDetail: `极速无损转封装 ${pct}%` })
         )
         succeeded = true
+        outputVideoCodec = codecInfo.videoCodec || 'h264'
+        outputPixFmt = codecInfo.pixFmt || 'yuv420p'
       } catch (err) {
         if (signal.aborted) throw err
         // 无损转封装失败（如封装流损坏），自动回退重编码
@@ -555,13 +575,13 @@ async function convertSingleLocalVideo(
         duration: probed?.duration,
         width: probed?.width,
         height: probed?.height,
-        video_codec: 'h264',
+        video_codec: outputVideoCodec,
         audio_codec: codecInfo.audioCodec
           ? MP4_COPYABLE_AUDIO_CODECS.has(codecInfo.audioCodec) && codecInfo.recommendedMode === 'remux'
             ? codecInfo.audioCodec
             : 'aac'
           : 'none',
-        pix_fmt: 'yuv420p'
+        pix_fmt: outputPixFmt
       })
       const fresh = getLocalVideoRowById(row.id)!
       broadcastConvertProgress({
@@ -590,9 +610,9 @@ async function convertSingleLocalVideo(
         height: probed?.height ?? row.height
       })
       updateLocalVideoMeta(created.id, {
-        video_codec: 'h264',
+        video_codec: outputVideoCodec,
         audio_codec: codecInfo.audioCodec ? 'aac' : 'none',
-        pix_fmt: 'yuv420p'
+        pix_fmt: outputPixFmt
       })
       if (row.rating) setLocalVideoRating(created.id, row.rating)
       if (row.remark) setLocalVideoRemark(created.id, row.remark)
@@ -693,11 +713,12 @@ export function stopIncompatibleLocalVideosScan(): void {
 }
 
 /**
- * 全库扫描非通用格式视频（HEVC / 10-bit / AC-3 / .mov / .mkv 等）。
- * 探测结果自动缓存在 SQLite 中：首次 6 并发快速探测，再次扫描仅探测新增视频、毫秒级返回。
+ * 全库扫描当前本机内置播放器真正无法直接播放的视频。
+ * 探测结果已缓存在 SQLite 中：已扫过的 8000+ 条记录直接按最新兼容规则毫秒级重算，无需重扫磁盘。
  */
 export async function scanIncompatibleLocalVideos(
-  forceRescan = false
+  forceRescan = false,
+  caps?: LocalVideoPlaybackCaps
 ): Promise<IncompatibleScanResult> {
   // 若已有旧扫描在跑，先停掉
   stopIncompatibleLocalVideosScan()
@@ -766,7 +787,8 @@ export async function scanIncompatibleLocalVideos(
       videoCodec,
       audioCodec,
       pixFmt,
-      videoProfile
+      videoProfile,
+      caps
     )
 
     if (!compatible) {

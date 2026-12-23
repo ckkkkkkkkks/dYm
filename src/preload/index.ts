@@ -35,6 +35,7 @@ import type {
   LocalVideoImportResult,
   LocalVideoItem,
   LocalVideoMoveResult,
+  LocalVideoPlaybackCaps,
   LocalVideoProgressEvent,
   LocalVideoRenameFolderResult,
   LocalVideoRootInfo,
@@ -605,8 +606,11 @@ const localVideosAPI = {
     ipcRenderer.invoke('localVideos:convertToMp4', ids, replaceOriginal),
   stopConvert: (): Promise<void> => ipcRenderer.invoke('localVideos:stopConvert'),
   getConvertingIds: (): Promise<number[]> => ipcRenderer.invoke('localVideos:getConvertingIds'),
-  scanIncompatible: (forceRescan?: boolean): Promise<IncompatibleScanResult> =>
-    ipcRenderer.invoke('localVideos:scanIncompatible', forceRescan),
+  scanIncompatible: (
+    forceRescan?: boolean,
+    caps?: LocalVideoPlaybackCaps
+  ): Promise<IncompatibleScanResult> =>
+    ipcRenderer.invoke('localVideos:scanIncompatible', forceRescan, caps),
   stopScanIncompatible: (): Promise<void> => ipcRenderer.invoke('localVideos:stopScanIncompatible'),
   getPathForFile: (file: File): string => webUtils.getPathForFile(file),
   onProgress: (callback: (event: LocalVideoProgressEvent) => void): (() => void) => {

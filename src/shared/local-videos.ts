@@ -109,6 +109,14 @@ export interface LocalVideoConvertStartResult {
   started: number
 }
 
+/** 当前本机内置播放器（Chromium/Electron）实测支持的视频解码能力 */
+export interface LocalVideoPlaybackCaps {
+  hevc8Bit: boolean
+  hevc10Bit: boolean
+  vp9: boolean
+  av1: boolean
+}
+
 export interface IncompatibleLocalVideoItem {
   id: number
   title: string

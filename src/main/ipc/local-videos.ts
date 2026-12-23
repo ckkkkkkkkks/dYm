@@ -35,6 +35,7 @@ import {
   stopIncompatibleLocalVideosScan,
   stopLocalVideoConversion
 } from '../services/local-videos/convert'
+import type { LocalVideoPlaybackCaps } from '../../shared/local-videos'
 
 export function registerLocalVideosIpc(): void {
   initLocalVideosService()
@@ -102,8 +103,10 @@ export function registerLocalVideosIpc(): void {
   )
   ipcMain.handle('localVideos:stopConvert', () => stopLocalVideoConversion())
   ipcMain.handle('localVideos:getConvertingIds', () => getConvertingLocalVideoIds())
-  ipcMain.handle('localVideos:scanIncompatible', (_event, forceRescan?: boolean) =>
-    scanIncompatibleLocalVideos(Boolean(forceRescan))
+  ipcMain.handle(
+    'localVideos:scanIncompatible',
+    (_event, forceRescan?: boolean, caps?: LocalVideoPlaybackCaps) =>
+      scanIncompatibleLocalVideos(Boolean(forceRescan), caps)
   )
   ipcMain.handle('localVideos:stopScanIncompatible', () => stopIncompatibleLocalVideosScan())
 }
