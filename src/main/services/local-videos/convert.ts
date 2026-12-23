@@ -10,16 +10,22 @@ import {
   getLocalVideoRowById,
   getLocalVideoRowByPath,
   insertLocalVideo,
+  listLocalVideoSummaryRows,
   relocateLocalVideo,
   setLocalVideoManualTags,
   setLocalVideoRating,
   setLocalVideoRemark,
-  updateLocalVideoMeta
+  updateLocalVideoMeta,
+  type DbLocalVideoSummaryRow
 } from '../../database'
 import { ffmpegPath } from '../../utils/ffmpeg-path'
+import { runWithConcurrency } from '../../utils/concurrency'
 import { probeMedia, runFfprobe } from '../ai/ffmpeg'
+import { toUrlPath } from '../media'
 import { toLocalVideoItem } from './index'
 import type {
+  IncompatibleLocalVideoItem,
+  IncompatibleScanResult,
   LocalVideoCodecInfo,
   LocalVideoConvertStartResult,
   LocalVideoProgressEvent
@@ -31,6 +37,7 @@ const FINGERPRINT_CHUNK_BYTES = 64 * 1024
 
 const convertingIds = new Set<number>()
 let convertController: AbortController | null = null
+let formatScanController: AbortController | null = null
 let cachedAvailableEncoders: Promise<Set<string>> | null = null
 
 const BROWSER_AUDIO_CODECS = new Set(['aac', 'mp3', 'opus', 'flac', 'vorbis'])
@@ -130,18 +137,80 @@ function uniqueOutputMp4Path(dir: string, baseName: string, suffix = ''): string
   return candidate
 }
 
-/** 探测本地视频的封装/视频/音频编码信息，并给出人类可读的不可播原因与建议方案 */
-export async function getLocalVideoCodecInfo(id: number): Promise<LocalVideoCodecInfo> {
-  const row = getLocalVideoRowById(id)
-  if (!row) throw new Error('本地视频记录不存在')
-  if (!existsSync(row.file_path)) throw new Error(`原视频文件不存在：${row.file_path}`)
+function classifyCodecCompatibility(
+  filePath: string,
+  videoCodecRaw: string,
+  audioCodecRaw: string,
+  pixFmtRaw: string,
+  videoProfile = ''
+): {
+  compatible: boolean
+  recommendedMode: 'remux' | 'transcode'
+  diagnosis: string
+} {
+  const ext = extname(filePath).toLowerCase()
+  const videoCodec = (videoCodecRaw || '').toLowerCase()
+  const audioCodec =
+    (audioCodecRaw || '').toLowerCase() === 'none' ? '' : (audioCodecRaw || '').toLowerCase()
+  const pixFmt = (pixFmtRaw || '').toLowerCase()
 
+  const is8BitH264 =
+    videoCodec === 'h264' &&
+    (!pixFmt || pixFmt === 'yuv420p' || pixFmt === 'yuvj420p') &&
+    !/high 10|high 4:2:2|high 4:4:4/i.test(videoProfile)
+
+  const audioCompat = !audioCodec || BROWSER_AUDIO_CODECS.has(audioCodec)
+  const isWebmCompat =
+    ext === '.webm' &&
+    (videoCodec === 'vp8' || videoCodec === 'vp9' || videoCodec === 'av1') &&
+    (!audioCodec || audioCodec === 'opus' || audioCodec === 'vorbis')
+
+  const compatible = (ext === '.mp4' && is8BitH264 && audioCompat) || isWebmCompat
+  const recommendedMode: 'remux' | 'transcode' = is8BitH264 ? 'remux' : 'transcode'
+
+  let diagnosis: string
+  if (!videoCodec || videoCodec === 'unknown') {
+    diagnosis = '未检测到有效视频流，文件可能已损坏或为纯音频'
+  } else if (videoCodec === 'hevc') {
+    diagnosis = `H.265 / HEVC（${pixFmt || '未知色深'}），Windows 浏览器内核常无法解码`
+  } else if (videoCodec === 'h264' && !is8BitH264) {
+    diagnosis = `H.264 非 8-bit（${pixFmt || videoProfile}），浏览器仅支持 yuv420p`
+  } else if (
+    videoCodec !== 'h264' &&
+    videoCodec !== 'vp8' &&
+    videoCodec !== 'vp9' &&
+    videoCodec !== 'av1'
+  ) {
+    diagnosis = `视频编码 ${videoCodec.toUpperCase()}（${pixFmt || '默认'}），浏览器不支持直接播放`
+  } else if (!audioCompat) {
+    diagnosis = `音轨 ${audioCodec.toUpperCase()} 不兼容（可无损保留画面、仅转音频）`
+  } else if (ext !== '.mp4' && !isWebmCompat) {
+    diagnosis = `${ext.toUpperCase()} 封装（内含 ${videoCodec.toUpperCase()}），${
+      is8BitH264 ? '可几秒极速无损转封装为 MP4' : '需转为通用 H.264 MP4'
+    }`
+  } else {
+    diagnosis = `编码 ${videoCodec.toUpperCase()}${pixFmt ? ` (${pixFmt})` : ''}${audioCodec ? ` + ${audioCodec.toUpperCase()}` : ''}`
+  }
+
+  return { compatible, recommendedMode, diagnosis }
+}
+
+async function probeCodecRaw(filePath: string): Promise<{
+  container: string
+  videoCodec: string
+  videoProfile: string
+  pixFmt: string
+  audioCodec: string
+  width: number
+  height: number
+  duration: number
+}> {
   const raw = await runFfprobe([
     '-show_entries',
     'format=format_name,duration:stream=codec_type,codec_name,profile,pix_fmt,width,height',
     '-of',
     'json',
-    row.file_path
+    filePath
   ])
 
   const parsed = JSON.parse(raw) as {
@@ -158,46 +227,53 @@ export async function getLocalVideoCodecInfo(id: number): Promise<LocalVideoCode
 
   const vStream = parsed.streams?.find((s) => s.codec_type === 'video')
   const aStream = parsed.streams?.find((s) => s.codec_type === 'audio')
-  const videoCodec = (vStream?.codec_name || '').toLowerCase()
-  const videoProfile = vStream?.profile || ''
-  const pixFmt = (vStream?.pix_fmt || '').toLowerCase()
-  const audioCodec = (aStream?.codec_name || '').toLowerCase()
-  const container = parsed.format?.format_name || extname(row.file_path).replace(/^\./, '')
-  const duration = parseFloat(parsed.format?.duration || '') || row.duration || 0
-  const width = vStream?.width || row.width || 0
-  const height = vStream?.height || row.height || 0
-
-  const is8BitH264 =
-    videoCodec === 'h264' &&
-    (!pixFmt || pixFmt === 'yuv420p' || pixFmt === 'yuvj420p') &&
-    !/high 10|high 4:2:2|high 4:4:4/i.test(videoProfile)
-
-  const ext = extname(row.file_path).toLowerCase()
-  const recommendedMode: 'remux' | 'transcode' = is8BitH264 ? 'remux' : 'transcode'
-
-  let diagnosis: string
-  if (!videoCodec) {
-    diagnosis = '未检测到有效视频流，文件可能已损坏或为纯音频文件'
-  } else if (videoCodec === 'hevc') {
-    diagnosis = `视频编码为 H.265 / HEVC（${pixFmt || '未知色深'}），浏览器内核在 Windows 下常因缺少解码器无法播放`
-  } else if (videoCodec === 'h264' && !is8BitH264) {
-    diagnosis = `视频为 H.264 但色深/采样为 ${pixFmt || videoProfile}（如 10-bit / 4:2:2），浏览器仅支持 8-bit yuv420p`
-  } else if (videoCodec !== 'h264' && videoCodec !== 'vp8' && videoCodec !== 'vp9' && videoCodec !== 'av1') {
-    diagnosis = `视频编码为 ${videoCodec.toUpperCase()}（${pixFmt || '默认'}），浏览器不支持直接解码`
-  } else if (audioCodec && !BROWSER_AUDIO_CODECS.has(audioCodec)) {
-    diagnosis = `音轨编码为 ${audioCodec.toUpperCase()}，浏览器不支持该音频格式（可保留原画质仅转音频）`
-  } else if (ext !== '.mp4') {
-    diagnosis = `容器格式为 ${ext.toUpperCase()}（内部已是标准 H.264），可几秒极速无损转封装为通用 MP4`
-  } else {
-    diagnosis = `当前编码为 ${videoCodec.toUpperCase()}${pixFmt ? ` (${pixFmt})` : ''}${audioCodec ? ` + ${audioCodec.toUpperCase()}` : ''}，可能存在封装头不兼容，转换后即可流畅播放`
+  return {
+    container: parsed.format?.format_name || extname(filePath).replace(/^\./, ''),
+    videoCodec: (vStream?.codec_name || '').toLowerCase(),
+    videoProfile: vStream?.profile || '',
+    pixFmt: (vStream?.pix_fmt || '').toLowerCase(),
+    audioCodec: (aStream?.codec_name || '').toLowerCase(),
+    width: vStream?.width || 0,
+    height: vStream?.height || 0,
+    duration: parseFloat(parsed.format?.duration || '') || 0
   }
+}
+
+/** 探测本地视频的封装/视频/音频编码信息，并给出人类可读的不可播原因与建议方案 */
+export async function getLocalVideoCodecInfo(id: number): Promise<LocalVideoCodecInfo> {
+  const row = getLocalVideoRowById(id)
+  if (!row) throw new Error('本地视频记录不存在')
+  if (!existsSync(row.file_path)) throw new Error(`原视频文件不存在：${row.file_path}`)
+
+  const probed = await probeCodecRaw(row.file_path)
+  const duration = probed.duration || row.duration || 0
+  const width = probed.width || row.width || 0
+  const height = probed.height || row.height || 0
+
+  // 顺手把探测结果缓存进数据库，后续全库扫描无需重复 ffprobe
+  updateLocalVideoMeta(row.id, {
+    video_codec: probed.videoCodec || 'unknown',
+    audio_codec: probed.audioCodec || 'none',
+    pix_fmt: probed.pixFmt || '',
+    duration: row.duration > 0 ? undefined : duration || undefined,
+    width: row.width > 0 ? undefined : width || undefined,
+    height: row.height > 0 ? undefined : height || undefined
+  })
+
+  const { recommendedMode, diagnosis } = classifyCodecCompatibility(
+    row.file_path,
+    probed.videoCodec,
+    probed.audioCodec,
+    probed.pixFmt,
+    probed.videoProfile
+  )
 
   return {
-    container,
-    videoCodec,
-    videoProfile,
-    pixFmt,
-    audioCodec,
+    container: probed.container,
+    videoCodec: probed.videoCodec,
+    videoProfile: probed.videoProfile,
+    pixFmt: probed.pixFmt,
+    audioCodec: probed.audioCodec,
     width,
     height,
     duration,
@@ -475,13 +551,18 @@ async function convertSingleLocalVideo(
         file_size: newSize,
         file_hash: newHash
       })
-      if (probed) {
-        updateLocalVideoMeta(row.id, {
-          duration: probed.duration,
-          width: probed.width,
-          height: probed.height
-        })
-      }
+      updateLocalVideoMeta(row.id, {
+        duration: probed?.duration,
+        width: probed?.width,
+        height: probed?.height,
+        video_codec: 'h264',
+        audio_codec: codecInfo.audioCodec
+          ? MP4_COPYABLE_AUDIO_CODECS.has(codecInfo.audioCodec) && codecInfo.recommendedMode === 'remux'
+            ? codecInfo.audioCodec
+            : 'aac'
+          : 'none',
+        pix_fmt: 'yuv420p'
+      })
       const fresh = getLocalVideoRowById(row.id)!
       broadcastConvertProgress({
         id: row.id,
@@ -507,6 +588,11 @@ async function convertSingleLocalVideo(
         duration: probed?.duration ?? row.duration,
         width: probed?.width ?? row.width,
         height: probed?.height ?? row.height
+      })
+      updateLocalVideoMeta(created.id, {
+        video_codec: 'h264',
+        audio_codec: codecInfo.audioCodec ? 'aac' : 'none',
+        pix_fmt: 'yuv420p'
       })
       if (row.rating) setLocalVideoRating(created.id, row.rating)
       if (row.remark) setLocalVideoRemark(created.id, row.remark)
@@ -598,4 +684,142 @@ export function stopLocalVideoConversion(): void {
 
 export function getConvertingLocalVideoIds(): number[] {
   return [...convertingIds]
+}
+
+export function stopIncompatibleLocalVideosScan(): void {
+  if (formatScanController && !formatScanController.signal.aborted) {
+    formatScanController.abort()
+  }
+}
+
+/**
+ * 全库扫描非通用格式视频（HEVC / 10-bit / AC-3 / .mov / .mkv 等）。
+ * 探测结果自动缓存在 SQLite 中：首次 6 并发快速探测，再次扫描仅探测新增视频、毫秒级返回。
+ */
+export async function scanIncompatibleLocalVideos(
+  forceRescan = false
+): Promise<IncompatibleScanResult> {
+  // 若已有旧扫描在跑，先停掉
+  stopIncompatibleLocalVideosScan()
+  const controller = new AbortController()
+  formatScanController = controller
+
+  const candidates = listLocalVideoSummaryRows().filter((r) => r.file_missing !== 1)
+  const total = candidates.length
+  const items: IncompatibleLocalVideoItem[] = []
+  let scanned = 0
+  let lastEmit = 0
+
+  const emitScan = (done: boolean, canceled = false): void => {
+    broadcastConvertProgress({
+      id: 0,
+      status: 'idle',
+      formatScan: { scanned, total, found: items.length, done, canceled }
+    })
+  }
+
+  emitScan(false)
+
+  const checkOne = async (row: DbLocalVideoSummaryRow): Promise<void> => {
+    if (controller.signal.aborted) return
+
+    let videoCodec = forceRescan ? '' : (row.video_codec || '').toLowerCase()
+    let audioCodec = forceRescan ? '' : (row.audio_codec || '').toLowerCase()
+    let pixFmt = forceRescan ? '' : (row.pix_fmt || '').toLowerCase()
+    let videoProfile = ''
+    let duration = row.duration
+    let width = row.width
+    let height = row.height
+
+    if (!videoCodec) {
+      if (!existsSync(row.file_path)) {
+        updateLocalVideoMeta(row.id, { file_missing: true })
+        scanned++
+        return
+      }
+      try {
+        const probed = await probeCodecRaw(row.file_path)
+        videoCodec = probed.videoCodec || 'unknown'
+        audioCodec = probed.audioCodec || 'none'
+        pixFmt = probed.pixFmt || ''
+        videoProfile = probed.videoProfile || ''
+        if (probed.duration > 0 && duration <= 0) duration = probed.duration
+        if (probed.width > 0 && width <= 0) width = probed.width
+        if (probed.height > 0 && height <= 0) height = probed.height
+        updateLocalVideoMeta(row.id, {
+          video_codec: videoCodec,
+          audio_codec: audioCodec,
+          pix_fmt: pixFmt,
+          duration: row.duration > 0 ? undefined : duration || undefined,
+          width: row.width > 0 ? undefined : width || undefined,
+          height: row.height > 0 ? undefined : height || undefined
+        })
+      } catch {
+        videoCodec = 'unknown'
+        audioCodec = 'none'
+        pixFmt = ''
+      }
+    }
+
+    const { compatible, recommendedMode, diagnosis } = classifyCodecCompatibility(
+      row.file_path,
+      videoCodec,
+      audioCodec,
+      pixFmt,
+      videoProfile
+    )
+
+    if (!compatible) {
+      items.push({
+        id: row.id,
+        title: row.title,
+        folder: row.folder,
+        file_path: row.file_path,
+        cover_url_path: row.cover_path ? toUrlPath(row.cover_path) : '',
+        file_size: row.file_size,
+        duration,
+        width,
+        height,
+        rating: row.rating,
+        ext: extname(row.file_path).replace(/^\./, '').toLowerCase(),
+        videoCodec: videoCodec === 'unknown' ? '' : videoCodec,
+        audioCodec: audioCodec === 'none' ? '' : audioCodec,
+        pixFmt,
+        diagnosis,
+        recommendedMode
+      })
+    }
+
+    scanned++
+    const now = Date.now()
+    if (now - lastEmit >= 200) {
+      lastEmit = now
+      emitScan(false)
+    }
+  }
+
+  try {
+    await runWithConcurrency(
+      candidates.map((row) => () => checkOne(row)),
+      6,
+      { shouldStop: () => controller.signal.aborted }
+    )
+  } finally {
+    if (formatScanController === controller) formatScanController = null
+  }
+
+  const canceled = controller.signal.aborted
+  // 先把可极速无损转封装的排前面，同组内按体积从大到小排
+  items.sort((a, b) => {
+    if (a.recommendedMode !== b.recommendedMode) {
+      return a.recommendedMode === 'remux' ? -1 : 1
+    }
+    return (b.file_size || 0) - (a.file_size || 0)
+  })
+
+  const remuxCount = items.filter((i) => i.recommendedMode === 'remux').length
+  const transcodeCount = items.length - remuxCount
+  emitScan(true, canceled)
+
+  return { total, scanned, canceled, remuxCount, transcodeCount, items }
 }

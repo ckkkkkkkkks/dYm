@@ -109,6 +109,34 @@ export interface LocalVideoConvertStartResult {
   started: number
 }
 
+export interface IncompatibleLocalVideoItem {
+  id: number
+  title: string
+  folder: string
+  file_path: string
+  cover_url_path: string
+  file_size: number
+  duration: number
+  width: number
+  height: number
+  rating: string
+  ext: string
+  videoCodec: string
+  audioCodec: string
+  pixFmt: string
+  diagnosis: string
+  recommendedMode: 'remux' | 'transcode'
+}
+
+export interface IncompatibleScanResult {
+  total: number
+  scanned: number
+  canceled: boolean
+  remuxCount: number
+  transcodeCount: number
+  items: IncompatibleLocalVideoItem[]
+}
+
 export interface LocalVideoProgressEvent {
   id: number
   status: LocalVideoAnalysisStatus
@@ -127,4 +155,12 @@ export interface LocalVideoProgressEvent {
   convertError?: string
   /** 保留原文件模式下新生成的条目（非替换） */
   convertedNewItem?: LocalVideoItem
+  /** 不兼容格式全库扫描进度 */
+  formatScan?: {
+    scanned: number
+    total: number
+    found: number
+    done: boolean
+    canceled?: boolean
+  }
 }

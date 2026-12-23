@@ -19,6 +19,9 @@ export interface DbLocalVideoRow {
   manual_tags: string | null
   remark: string | null
   last_position: number
+  video_codec: string
+  audio_codec: string
+  pix_fmt: string
   analysis_status: LocalVideoAnalysisStatus
   analysis_error: string | null
   analysis_model: string | null
@@ -71,6 +74,7 @@ export interface SaveLocalVideoAnalysisInput {
 const SUMMARY_COLUMNS = `
   id, file_path, title, folder, cover_path, file_size, file_hash, file_missing,
   duration, width, height, rating, manual_tags, remark, last_position,
+  video_codec, audio_codec, pix_fmt,
   analysis_status, analysis_error, analysis_model, analysis_summary,
   analysis_category, analysis_scene, analysis_content_level, analysis_tags,
   analyzed_at, created_at, updated_at
@@ -160,6 +164,9 @@ export function updateLocalVideoMeta(
     file_size?: number
     file_hash?: string
     file_missing?: boolean
+    video_codec?: string
+    audio_codec?: string
+    pix_fmt?: string
   }
 ): void {
   const fields: string[] = []
@@ -191,6 +198,18 @@ export function updateLocalVideoMeta(
   if (patch.file_missing !== undefined) {
     fields.push('file_missing = ?')
     values.push(patch.file_missing ? 1 : 0)
+  }
+  if (patch.video_codec !== undefined) {
+    fields.push('video_codec = ?')
+    values.push(patch.video_codec)
+  }
+  if (patch.audio_codec !== undefined) {
+    fields.push('audio_codec = ?')
+    values.push(patch.audio_codec)
+  }
+  if (patch.pix_fmt !== undefined) {
+    fields.push('pix_fmt = ?')
+    values.push(patch.pix_fmt)
   }
   if (!fields.length) return
   fields.push("updated_at = strftime('%s', 'now')")

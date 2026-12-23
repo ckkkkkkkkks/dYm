@@ -20,6 +20,7 @@ import {
   Pencil,
   Play,
   RefreshCw,
+  ScanSearch,
   Search,
   Settings,
   Sparkles,
@@ -65,6 +66,7 @@ import {
   SyncRootsDialog
 } from './LocalVideoDialogs'
 import { DiskHealthDialog } from './DiskHealthDialog'
+import { FormatScanDialog } from './FormatScanDialog'
 import { LocalVideoPlayerModal } from './LocalVideoPlayerModal'
 import { ANALYSIS_STAGE_LABELS, type AnalysisStage } from '@shared/analysis'
 import {
@@ -76,6 +78,7 @@ import {
   type RatingFilter
 } from '@shared/rating'
 import type {
+  IncompatibleScanResult,
   LocalVideoDuplicateScanResult,
   LocalVideoItem,
   LocalVideoRootInfo
@@ -233,11 +236,20 @@ export default function LocalVideosPage(): React.JSX.Element {
   const [renameInput, setRenameInput] = useState('')
   const [renaming, setRenaming] = useState(false)
 
-  // 新增弹窗：重复检测、磁盘空间体检、快捷移动、同步根目录管理、批量标签
+  // 新增弹窗：重复检测、磁盘空间体检、不兼容格式扫描、快捷移动、同步根目录管理、批量标签
   const [duplicatesOpen, setDuplicatesOpen] = useState(false)
   const [duplicatesLoading, setDuplicatesLoading] = useState(false)
   const [duplicateResult, setDuplicateResult] = useState<LocalVideoDuplicateScanResult | null>(null)
   const [healthOpen, setHealthOpen] = useState(false)
+  const [formatScanOpen, setFormatScanOpen] = useState(false)
+  const [formatScanning, setFormatScanning] = useState(false)
+  const [formatScanProgress, setFormatScanProgress] = useState<{
+    scanned: number
+    total: number
+    found: number
+  } | null>(null)
+  const [formatScanResult, setFormatScanResult] = useState<IncompatibleScanResult | null>(null)
+  const [convertedDoneIds, setConvertedDoneIds] = useState<Set<number>>(new Set())
 
   const [recentMoveDirs, setRecentMoveDirs] = useState<string[]>(() => loadRecentMoveDirs())
   const [movePrompt, setMovePrompt] = useState<{ ids: number[] } | null>(null)
@@ -302,6 +314,14 @@ export default function LocalVideosPage(): React.JSX.Element {
   useEffect(() => {
     void loadVideos()
     const unsubscribe = window.api.localVideos.onProgress((event) => {
+      if (event.formatScan) {
+        setFormatScanProgress({
+          scanned: event.formatScan.scanned,
+          total: event.formatScan.total,
+          found: event.formatScan.found
+        })
+        return
+      }
       if (event.converting !== undefined || event.convertDone || event.convertError) {
         if (event.converting) {
           setConvertMap((prev) => ({
@@ -320,6 +340,7 @@ export default function LocalVideosPage(): React.JSX.Element {
           return next
         })
         if (event.convertDone) {
+          setConvertedDoneIds((prev) => new Set(prev).add(event.id))
           if (event.item) {
             const updated = event.item
             setVideos((prev) => prev.map((v) => (v.id === updated.id ? updated : v)))
@@ -1176,6 +1197,25 @@ export default function LocalVideosPage(): React.JSX.Element {
     setConvertTargets(ids)
   }
 
+  const runFormatScan = useCallback(async (forceRescan = false): Promise<void> => {
+    setFormatScanning(true)
+    setFormatScanProgress(null)
+    setConvertedDoneIds(new Set())
+    try {
+      const res = await window.api.localVideos.scanIncompatible(forceRescan)
+      setFormatScanResult(res)
+    } catch (error) {
+      toast.error(`扫描不兼容格式失败：${(error as Error).message}`)
+    } finally {
+      setFormatScanning(false)
+    }
+  }, [])
+
+  const openFormatScanDialog = (): void => {
+    setFormatScanOpen(true)
+    void runFormatScan(false)
+  }
+
   const handleRateSingle = async (id: number, rating: ManualRating): Promise<void> => {
     try {
       await window.api.localVideos.setRating(id, rating)
@@ -1519,6 +1559,17 @@ export default function LocalVideosPage(): React.JSX.Element {
             >
               <HardDrive size={13} />
               空间体检
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={videos.length === 0}
+              onClick={openFormatScanDialog}
+              className="h-8 gap-1.5 border-[var(--border)] text-xs"
+              title="自动查找非通用格式（HEVC / 10-bit / AC-3 / MOV / MKV 等）并一键批量转为通用 MP4"
+            >
+              <ScanSearch size={13} />
+              格式检测
             </Button>
             {analyzingCount > 0 ? (
               <Button
@@ -2216,6 +2267,36 @@ export default function LocalVideosPage(): React.JSX.Element {
             .catch((e) => toast.error((e as Error).message))
         }
         onRemove={handleRemoveFromHealth}
+      />
+
+      {/* 不兼容格式自动检测与批量转码弹窗 */}
+      <FormatScanDialog
+        open={formatScanOpen}
+        onOpenChange={(next) => {
+          if (!next && formatScanning) {
+            void window.api.localVideos.stopScanIncompatible()
+          }
+          setFormatScanOpen(next)
+        }}
+        scanning={formatScanning}
+        scanProgress={formatScanProgress}
+        result={formatScanResult}
+        convertMap={convertMap}
+        convertedDoneIds={convertedDoneIds}
+        onStartScan={(force) => void runFormatScan(Boolean(force))}
+        onStopScan={() => void window.api.localVideos.stopScanIncompatible()}
+        onConvertIds={handleConvertIds}
+        onStopConvert={() => void handleStopConvert()}
+        onOpenExternal={(id) =>
+          void window.api.localVideos
+            .openExternal(id)
+            .catch((e) => toast.error(`打开外部播放器失败：${(e as Error).message}`))
+        }
+        onOpenFolder={(id) =>
+          void window.api.localVideos
+            .openFolder(id)
+            .catch((e) => toast.error((e as Error).message))
+        }
       />
 
       {/* 快捷移动到文件夹弹窗 */}

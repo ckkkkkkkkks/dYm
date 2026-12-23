@@ -31,6 +31,8 @@ import {
   convertLocalVideosToMp4,
   getConvertingLocalVideoIds,
   getLocalVideoCodecInfo,
+  scanIncompatibleLocalVideos,
+  stopIncompatibleLocalVideosScan,
   stopLocalVideoConversion
 } from '../services/local-videos/convert'
 
@@ -100,4 +102,8 @@ export function registerLocalVideosIpc(): void {
   )
   ipcMain.handle('localVideos:stopConvert', () => stopLocalVideoConversion())
   ipcMain.handle('localVideos:getConvertingIds', () => getConvertingLocalVideoIds())
+  ipcMain.handle('localVideos:scanIncompatible', (_event, forceRescan?: boolean) =>
+    scanIncompatibleLocalVideos(Boolean(forceRescan))
+  )
+  ipcMain.handle('localVideos:stopScanIncompatible', () => stopIncompatibleLocalVideosScan())
 }

@@ -257,6 +257,9 @@ export function initDatabase(): void {
   ensureColumn(database, 'local_videos', 'manual_tags', "TEXT DEFAULT '[]'")
   ensureColumn(database, 'local_videos', 'remark', "TEXT DEFAULT ''")
   ensureColumn(database, 'local_videos', 'last_position', 'REAL DEFAULT 0')
+  ensureColumn(database, 'local_videos', 'video_codec', "TEXT DEFAULT ''")
+  ensureColumn(database, 'local_videos', 'audio_codec', "TEXT DEFAULT ''")
+  ensureColumn(database, 'local_videos', 'pix_fmt', "TEXT DEFAULT ''")
   database.exec(
     `CREATE INDEX IF NOT EXISTS idx_local_videos_size_hash ON local_videos(file_size, file_hash)`
   )

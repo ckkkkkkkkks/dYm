@@ -18,6 +18,7 @@ import type {
 import type { PostAnalysisDetail } from '../shared/analysis'
 import type { PoolStatus } from '../shared/pool'
 import type {
+  IncompatibleScanResult,
   LocalVideoCodecInfo,
   LocalVideoConvertStartResult,
   LocalVideoDuplicateScanResult,
@@ -977,6 +978,8 @@ declare global {
     ) => Promise<LocalVideoConvertStartResult>
     stopConvert: () => Promise<void>
     getConvertingIds: () => Promise<number[]>
+    scanIncompatible: (forceRescan?: boolean) => Promise<IncompatibleScanResult>
+    stopScanIncompatible: () => Promise<void>
     getPathForFile: (file: File) => string
     onProgress: (callback: (event: LocalVideoProgressEvent) => void) => () => void
   }
