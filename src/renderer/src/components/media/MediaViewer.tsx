@@ -14,6 +14,7 @@ import {
   Images,
   Loader2,
   Maximize,
+  Minimize,
   Pause,
   Play,
   Plus,
@@ -111,6 +112,9 @@ export function MediaViewer({
   const [volume, setVolume] = useState(1)
   const [rate, setRate] = useState(1)
   const [rateMenuOpen, setRateMenuOpen] = useState(false)
+  const [isFullscreen, setIsFullscreen] = useState(false)
+  const [fsControlsVisible, setFsControlsVisible] = useState(true)
+  const fsHideTimerRef = useRef<number | null>(null)
   const [loop, setLoop] = useState(false)
   const [autoNext, setAutoNext] = useState(
     () => localStorage.getItem('player_auto_next') === '1'
@@ -395,13 +399,59 @@ export function MediaViewer({
     }
   }
 
-  /** Esc 关闭；←/→ 切上/下一个作品；Space 播放暂停，长按 2 倍速；1~5 评 S~D，0 清除；E 外部播放器；Delete 快捷删除 */
+  const revealFsControls = useCallback((): void => {
+    setFsControlsVisible(true)
+    if (fsHideTimerRef.current !== null) {
+      window.clearTimeout(fsHideTimerRef.current)
+      fsHideTimerRef.current = null
+    }
+    if (document.fullscreenElement) {
+      fsHideTimerRef.current = window.setTimeout(() => {
+        setFsControlsVisible(false)
+      }, 2500)
+    }
+  }, [])
+
+  const toggleFullscreen = useCallback((): void => {
+    const container = stageRef.current
+    if (!container) return
+    if (document.fullscreenElement) void document.exitFullscreen()
+    else void container.requestFullscreen()
+  }, [])
+
+  useEffect(() => {
+    const onFsChange = (): void => {
+      const active = document.fullscreenElement === stageRef.current
+      setIsFullscreen(active)
+      setFsControlsVisible(true)
+      if (fsHideTimerRef.current !== null) {
+        window.clearTimeout(fsHideTimerRef.current)
+        fsHideTimerRef.current = null
+      }
+      if (active) {
+        fsHideTimerRef.current = window.setTimeout(() => {
+          setFsControlsVisible(false)
+        }, 2500)
+      }
+    }
+    document.addEventListener('fullscreenchange', onFsChange)
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange)
+      if (fsHideTimerRef.current !== null) {
+        window.clearTimeout(fsHideTimerRef.current)
+        fsHideTimerRef.current = null
+      }
+    }
+  }, [])
+
+  /** Esc 关闭；←/→ 切上/下一个作品；Space 播放暂停，长按 2 倍速；F 全屏；1~5 评 S~D，0 清除；E 外部播放器；Delete 快捷删除 */
   useEffect(() => {
     if (!open) return
     const onKeyDown = (e: KeyboardEvent): void => {
       if (isTypingTarget(e.target)) return
       if (document.querySelector('[data-slot="dialog-content"]')) return
       if (e.key === 'Escape') {
+        if (document.fullscreenElement) return
         if (confirmDeletePost) {
           setConfirmDeletePost(false)
           return
@@ -411,12 +461,30 @@ export function MediaViewer({
       }
       if (e.key === 'ArrowLeft') {
         e.preventDefault()
-        selectAdjacentPost(-1)
+        if (e.shiftKey && videoRef.current) {
+          videoRef.current.currentTime = Math.max(0, videoRef.current.currentTime - 5)
+          revealFsControls()
+        } else {
+          selectAdjacentPost(-1)
+        }
         return
       }
       if (e.key === 'ArrowRight') {
         e.preventDefault()
-        selectAdjacentPost(1)
+        if (e.shiftKey && videoRef.current) {
+          videoRef.current.currentTime = Math.min(
+            videoRef.current.duration || duration,
+            videoRef.current.currentTime + 5
+          )
+          revealFsControls()
+        } else {
+          selectAdjacentPost(1)
+        }
+        return
+      }
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'f' && isVideo) {
+        e.preventDefault()
+        toggleFullscreen()
         return
       }
       if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key in KEY_TO_RATING) {
@@ -479,11 +547,14 @@ export function MediaViewer({
     isVideo,
     boosted,
     rate,
+    duration,
     rateAutoNext,
     confirmDeletePost,
     selectAdjacentPost,
     onOpenChange,
     togglePlay,
+    toggleFullscreen,
+    revealFsControls,
     handleOpenExternal
   ])
 
@@ -590,13 +661,6 @@ export function MediaViewer({
     v.muted = false
   }
 
-  const toggleFullscreen = (): void => {
-    const stage = stageRef.current
-    if (!stage) return
-    if (document.fullscreenElement) void document.exitFullscreen()
-    else void stage.requestFullscreen()
-  }
-
   const title = post?.desc || post?.caption || '无标题'
   const titleRef = useRef<HTMLHeadingElement | null>(null)
   const [titleExpanded, setTitleExpanded] = useState(false)
@@ -647,62 +711,86 @@ export function MediaViewer({
         className="flex h-full w-full overflow-hidden rounded-[14px] bg-white shadow-xl"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* 左侧播放器 */}
-        <div className="flex min-w-0 flex-1 flex-col bg-[#0E0E11]">
+        {/* 左侧播放器（全屏容器包含舞台 + 控制条，全屏下可正常拖进度条/调音量/倍速） */}
+        <div
+          ref={stageRef}
+          onMouseMove={() => {
+            if (isFullscreen) revealFsControls()
+          }}
+          className={`relative flex min-w-0 flex-1 flex-col bg-[#0E0E11] ${
+            isFullscreen && playing && !fsControlsVisible && !rateMenuOpen ? 'cursor-none' : ''
+          }`}
+        >
           {/* PlayerTop */}
-          <div className="flex shrink-0 items-center gap-2.5 px-[18px] py-[14px]">
-            <span className="flex h-[22px] items-center gap-1 rounded-[5px] bg-white/10 px-[7px] text-[11px] font-medium text-white">
-              {isImages ? <Images size={11} /> : <Play size={11} />}
-              {typeLabel}
-            </span>
-            <span className="font-mono text-xs text-white/60">
-              {postPosition >= 0
-                ? `${postPosition + 1} / ${(totalCount ?? allPosts.length).toLocaleString()}`
-                : ''}
-            </span>
-            <span className="hidden text-[11px] text-white/40 xl:inline">
-              1~5 评 S~D · 0 清除 · E 外播 · Del 删除
-            </span>
-            <div className="flex-1" />
-            <button
-              type="button"
-              onClick={() => selectAdjacentPost(-1)}
-              disabled={postPosition < 0 || allPosts.length < 2}
-              className="flex items-center gap-1.5 disabled:opacity-40"
+          {!isFullscreen && (
+            <div className="flex shrink-0 items-center gap-2.5 px-[18px] py-[14px]">
+              <span className="flex h-[22px] items-center gap-1 rounded-[5px] bg-white/10 px-[7px] text-[11px] font-medium text-white">
+                {isImages ? <Images size={11} /> : <Play size={11} />}
+                {typeLabel}
+              </span>
+              <span className="font-mono text-xs text-white/60">
+                {postPosition >= 0
+                  ? `${postPosition + 1} / ${(totalCount ?? allPosts.length).toLocaleString()}`
+                  : ''}
+              </span>
+              <span className="hidden text-[11px] text-white/40 xl:inline">
+                1~5 评 S~D · F 全屏 · Shift+←/→ 快进退 · E 外播 · Del 删除
+              </span>
+              <div className="flex-1" />
+              <button
+                type="button"
+                onClick={() => selectAdjacentPost(-1)}
+                disabled={postPosition < 0 || allPosts.length < 2}
+                className="flex items-center gap-1.5 disabled:opacity-40"
+              >
+                <kbd className="flex h-5 items-center rounded border border-white/20 px-1.5 text-[10px] text-white/70">
+                  ←
+                </kbd>
+                <span className="text-[11px] text-white/50">上一个</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => selectAdjacentPost(1)}
+                disabled={postPosition < 0 || allPosts.length < 2}
+                className="flex items-center gap-1.5 disabled:opacity-40"
+              >
+                <kbd className="flex h-5 items-center rounded border border-white/20 px-1.5 text-[10px] text-white/70">
+                  →
+                </kbd>
+                <span className="text-[11px] text-white/50">下一个</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenChange(false)}
+                className="flex items-center gap-1.5"
+              >
+                <kbd className="flex h-5 items-center rounded border border-white/20 px-1.5 text-[10px] text-white/70">
+                  Esc
+                </kbd>
+                <span className="text-[11px] text-white/50">关闭</span>
+              </button>
+            </div>
+          )}
+
+          {isFullscreen && (
+            <div
+              className={`pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between bg-gradient-to-b from-black/75 to-transparent px-6 pb-8 pt-4 transition-opacity duration-200 ${
+                fsControlsVisible || !playing || rateMenuOpen ? 'opacity-100' : 'opacity-0'
+              }`}
             >
-              <kbd className="flex h-5 items-center rounded border border-white/20 px-1.5 text-[10px] text-white/70">
-                ←
-              </kbd>
-              <span className="text-[11px] text-white/50">上一个</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => selectAdjacentPost(1)}
-              disabled={postPosition < 0 || allPosts.length < 2}
-              className="flex items-center gap-1.5 disabled:opacity-40"
-            >
-              <kbd className="flex h-5 items-center rounded border border-white/20 px-1.5 text-[10px] text-white/70">
-                →
-              </kbd>
-              <span className="text-[11px] text-white/50">下一个</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onOpenChange(false)}
-              className="flex items-center gap-1.5"
-            >
-              <kbd className="flex h-5 items-center rounded border border-white/20 px-1.5 text-[10px] text-white/70">
-                Esc
-              </kbd>
-              <span className="text-[11px] text-white/50">关闭</span>
-            </button>
-          </div>
+              <span className="truncate text-sm font-medium text-white drop-shadow">{title}</span>
+              {postPosition >= 0 && (
+                <span className="ml-4 shrink-0 font-mono text-xs text-white/75">
+                  {postPosition + 1} / {(totalCount ?? allPosts.length).toLocaleString()}
+                </span>
+              )}
+            </div>
+          )}
 
           {/* Stage */}
           <div
-            ref={stageRef}
             className={`relative flex min-h-0 flex-1 items-center justify-center overflow-hidden ${
-              showPostNav ? 'px-[72px]' : ''
+              showPostNav && !isFullscreen ? 'px-[72px]' : ''
             }`}
           >
             {/* 封面模糊背景 */}
@@ -872,6 +960,7 @@ export function MediaViewer({
                     setIsMuted(e.currentTarget.muted)
                   }}
                   onClick={togglePlay}
+                  onDoubleClick={toggleFullscreen}
                 />
               ) : (
                 <div className="relative flex flex-col items-center gap-1.5 text-white">
@@ -910,9 +999,31 @@ export function MediaViewer({
             )}
           </div>
 
-          {/* Controls：仅视频有控制条；图集显示张数在 Stage 内 */}
+          {/* Controls：仅视频有控制条；全屏时悬浮底部，鼠标静止自动淡出 */}
           {isVideo && (
-            <div className="@container flex shrink-0 flex-col gap-2 px-5 pb-3.5 pt-1.5">
+            <div
+              onMouseEnter={() => {
+                if (isFullscreen) {
+                  setFsControlsVisible(true)
+                  if (fsHideTimerRef.current !== null) {
+                    window.clearTimeout(fsHideTimerRef.current)
+                    fsHideTimerRef.current = null
+                  }
+                }
+              }}
+              onMouseMove={(e) => {
+                if (isFullscreen) e.stopPropagation()
+              }}
+              className={
+                isFullscreen
+                  ? `@container absolute inset-x-0 bottom-0 z-20 flex flex-col gap-2 bg-gradient-to-t from-black/85 via-black/55 to-transparent px-6 pb-5 pt-10 transition-opacity duration-200 ${
+                      fsControlsVisible || !playing || rateMenuOpen
+                        ? 'opacity-100'
+                        : 'pointer-events-none opacity-0'
+                    }`
+                  : '@container flex shrink-0 flex-col gap-2 px-5 pb-3.5 pt-1.5'
+              }
+            >
               {/* 进度条 */}
               <div
                 ref={progressRef}
@@ -1094,9 +1205,9 @@ export function MediaViewer({
                 <button
                   onClick={toggleFullscreen}
                   className="text-white/70 transition-colors hover:text-white"
-                  title="全屏"
+                  title={isFullscreen ? '退出全屏 (F / Esc)' : '全屏 (F)'}
                 >
-                  <Maximize size={16} />
+                  {isFullscreen ? <Minimize size={16} /> : <Maximize size={16} />}
                 </button>
               </div>
             </div>

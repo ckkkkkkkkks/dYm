@@ -14,10 +14,12 @@ import {
   FolderOpen,
   Loader2,
   Maximize,
+  Minimize,
   Pause,
   Pencil,
   Play,
   Plus,
+  RefreshCw,
   Repeat,
   RotateCw,
   SkipForward,
@@ -36,7 +38,7 @@ import { RatingPicker } from '@/components/common/RatingBadge'
 import { formatBytes, formatMillisTime } from '@/lib/format'
 import { toMediaSrc } from '@/lib/utils'
 import { normalizeRating, type ManualRating } from '@shared/rating'
-import type { LocalVideoItem } from '@shared/local-videos'
+import type { LocalVideoCodecInfo, LocalVideoItem } from '@shared/local-videos'
 
 const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2]
 const KEY_TO_RATING: Record<string, ManualRating> = {
@@ -75,6 +77,7 @@ export function LocalVideoPlayerModal({
   video,
   allVideos,
   stageText,
+  convertState,
   onClose,
   onSelectVideo,
   onRate,
@@ -83,6 +86,8 @@ export function LocalVideoPlayerModal({
   onSetCoverAtTime,
   onAnalyze,
   onStopAnalysis,
+  onConvertToMp4,
+  onStopConvert,
   onOpenFolder,
   onOpenExternal,
   onMove,
@@ -92,6 +97,7 @@ export function LocalVideoPlayerModal({
   video: LocalVideoItem
   allVideos: LocalVideoItem[]
   stageText?: string
+  convertState?: { percent: number; detail: string }
   onClose: () => void
   onSelectVideo: (id: number) => void
   onRate: (rating: ManualRating) => void
@@ -100,6 +106,8 @@ export function LocalVideoPlayerModal({
   onSetCoverAtTime: (seconds: number) => Promise<void>
   onAnalyze: () => void
   onStopAnalysis: () => void
+  onConvertToMp4: (replaceOriginal: boolean) => void
+  onStopConvert: () => void
   onOpenFolder: () => void
   onOpenExternal: () => void
   onMove: () => Promise<boolean>
@@ -117,6 +125,9 @@ export function LocalVideoPlayerModal({
   const [detail, setDetail] = useState<LocalVideoItem>(video)
   const [playing, setPlaying] = useState(false)
   const [playbackError, setPlaybackError] = useState(false)
+  const [noVideoPicture, setNoVideoPicture] = useState(false)
+  const [codecInfo, setCodecInfo] = useState<LocalVideoCodecInfo | null>(null)
+  const [codecLoading, setCodecLoading] = useState(false)
   const [currentTime, setCurrentTime] = useState(0)
   const [duration, setDuration] = useState(video.duration || 0)
   const [buffered, setBuffered] = useState(0)
@@ -124,6 +135,9 @@ export function LocalVideoPlayerModal({
   const [isMuted, setIsMuted] = useState(false)
   const [rate, setRate] = useState(1)
   const [rateMenuOpen, setRateMenuOpen] = useState(false)
+  const [isFullscreen, setIsFullscreen] = useState(false)
+  const [fsControlsVisible, setFsControlsVisible] = useState(true)
+  const fsHideTimerRef = useRef<number | null>(null)
   const [loop, setLoop] = useState(false)
   const [autoNext, setAutoNext] = useState(
     () => localStorage.getItem('player_auto_next') === '1'
@@ -195,6 +209,8 @@ export function LocalVideoPlayerModal({
   useEffect(() => {
     setPlaying(false)
     setPlaybackError(false)
+    setNoVideoPicture(false)
+    setCodecInfo(null)
     setCurrentTime(0)
     setDuration(video.duration || 0)
     setBuffered(0)
@@ -207,7 +223,39 @@ export function LocalVideoPlayerModal({
     setRemarkDraft(video.remark || '')
     lastSavedAtRef.current = 0
     restoredForIdRef.current = null
-  }, [video.id, video.duration, video.title, video.remark])
+  }, [video.id, video.file_url_path, video.file_hash, video.file_size, video.duration, video.title, video.remark])
+
+  // 播放失败或有声无画时自动探测具体编码原因
+  useEffect(() => {
+    if ((!playbackError && !noVideoPicture) || detail.file_missing) return
+    let alive = true
+    setCodecLoading(true)
+    window.api.localVideos
+      .getCodecInfo(detail.id)
+      .then((info) => {
+        if (alive) setCodecInfo(info)
+      })
+      .catch(() => {
+        if (alive) setCodecInfo(null)
+      })
+      .finally(() => {
+        if (alive) setCodecLoading(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [playbackError, noVideoPicture, detail.id, detail.file_missing])
+
+  const handleTriggerConvert = async (replaceOriginal: boolean): Promise<void> => {
+    if (replaceOriginal && videoRef.current) {
+      // 替换原文件前先释放 Windows 媒体文件句柄，避免替换时触发 EBUSY
+      videoRef.current.pause()
+      videoRef.current.removeAttribute('src')
+      videoRef.current.load()
+      await new Promise((r) => window.setTimeout(r, 80))
+    }
+    onConvertToMp4(replaceOriginal)
+  }
 
   const togglePlay = useCallback((): void => {
     const el = videoRef.current
@@ -251,22 +299,85 @@ export function LocalVideoPlayerModal({
     el.muted = false
   }
 
-  // 键盘流：Esc 关闭、←/→ 切上/下一条、Space 暂停、1~5 评 S~D、0 清评级、E 外部播放器
+  const toggleFullscreen = useCallback((): void => {
+    const container = stageRef.current
+    if (!container) return
+    if (document.fullscreenElement) void document.exitFullscreen()
+    else void container.requestFullscreen()
+  }, [])
+
+  const revealFsControls = useCallback((): void => {
+    setFsControlsVisible(true)
+    if (fsHideTimerRef.current !== null) {
+      window.clearTimeout(fsHideTimerRef.current)
+      fsHideTimerRef.current = null
+    }
+    if (document.fullscreenElement) {
+      fsHideTimerRef.current = window.setTimeout(() => {
+        setFsControlsVisible(false)
+      }, 2500)
+    }
+  }, [])
+
+  useEffect(() => {
+    const onFsChange = (): void => {
+      const active = document.fullscreenElement === stageRef.current
+      setIsFullscreen(active)
+      setFsControlsVisible(true)
+      if (fsHideTimerRef.current !== null) {
+        window.clearTimeout(fsHideTimerRef.current)
+        fsHideTimerRef.current = null
+      }
+      if (active) {
+        fsHideTimerRef.current = window.setTimeout(() => {
+          setFsControlsVisible(false)
+        }, 2500)
+      }
+    }
+    document.addEventListener('fullscreenchange', onFsChange)
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange)
+      if (fsHideTimerRef.current !== null) {
+        window.clearTimeout(fsHideTimerRef.current)
+        fsHideTimerRef.current = null
+      }
+    }
+  }, [])
+
+  // 键盘流：Esc 关闭、←/→ 切上/下一条、Space 暂停、F 全屏、1~5 评 S~D、0 清评级、E 外部播放器
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
       if (isTypingTarget(e.target)) return
       if (document.querySelector('[data-slot="dialog-content"]')) return
       if (e.key === 'Escape') {
+        if (document.fullscreenElement) return
         handleCloseModal()
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault()
-        selectAdjacent(-1)
+        if (e.shiftKey && videoRef.current) {
+          videoRef.current.currentTime = Math.max(0, videoRef.current.currentTime - 5)
+          revealFsControls()
+        } else {
+          selectAdjacent(-1)
+        }
       } else if (e.key === 'ArrowRight') {
         e.preventDefault()
-        selectAdjacent(1)
+        if (e.shiftKey && videoRef.current) {
+          videoRef.current.currentTime = Math.min(
+            videoRef.current.duration || duration,
+            videoRef.current.currentTime + 5
+          )
+          revealFsControls()
+        } else {
+          selectAdjacent(1)
+        }
       } else if (e.code === 'Space') {
         e.preventDefault()
         togglePlay()
+        revealFsControls()
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault()
+        toggleFullscreen()
       } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key in KEY_TO_RATING) {
         e.preventDefault()
         handleRateAndMaybeNext(KEY_TO_RATING[e.key])
@@ -277,7 +388,17 @@ export function LocalVideoPlayerModal({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [handleCloseModal, selectAdjacent, togglePlay, handleRateAndMaybeNext, onOpenExternal, video.file_missing])
+  }, [
+    handleCloseModal,
+    selectAdjacent,
+    togglePlay,
+    toggleFullscreen,
+    revealFsControls,
+    duration,
+    handleRateAndMaybeNext,
+    onOpenExternal,
+    video.file_missing
+  ])
 
   const handleMoveReleaseAndRun = async (): Promise<void> => {
     const el = videoRef.current
@@ -389,36 +510,62 @@ export function LocalVideoPlayerModal({
         className="flex h-full w-full overflow-hidden rounded-[14px] bg-white shadow-xl"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* 左侧播放器 */}
-        <div className="flex min-w-0 flex-1 flex-col bg-[#0E0E11]">
-          <div className="flex shrink-0 items-center gap-2.5 px-[18px] py-[14px]">
-            <span className="flex h-[22px] items-center gap-1 rounded-[5px] bg-white/10 px-[7px] text-[11px] font-medium text-white">
-              <FileVideo size={11} />
-              本地视频
-            </span>
-            {position >= 0 && (
-              <span className="font-mono text-xs text-white/60">
-                {position + 1} / {allVideos.length}
+        {/* 左侧播放器（全屏容器包含舞台 + 控制条，全屏下可正常拖进度条/调音量/倍速） */}
+        <div
+          ref={stageRef}
+          onMouseMove={() => {
+            if (isFullscreen) revealFsControls()
+          }}
+          className={`relative flex min-w-0 flex-1 flex-col bg-[#0E0E11] ${
+            isFullscreen && playing && !fsControlsVisible && !rateMenuOpen ? 'cursor-none' : ''
+          }`}
+        >
+          {!isFullscreen && (
+            <div className="flex shrink-0 items-center gap-2.5 px-[18px] py-[14px]">
+              <span className="flex h-[22px] items-center gap-1 rounded-[5px] bg-white/10 px-[7px] text-[11px] font-medium text-white">
+                <FileVideo size={11} />
+                本地视频
               </span>
-            )}
-            <span className="hidden text-[11px] text-white/45 xl:inline">
-              快捷键：1~5 评 S~D · 0 清除 · E 外部播放器 · ←/→ 切换
-            </span>
-            <div className="flex-1" />
-            <button
-              type="button"
-              onClick={handleCloseModal}
-              className="flex items-center gap-1.5 text-white/70 hover:text-white"
+              {position >= 0 && (
+                <span className="font-mono text-xs text-white/60">
+                  {position + 1} / {allVideos.length}
+                </span>
+              )}
+              <span className="hidden text-[11px] text-white/45 xl:inline">
+                快捷键：1~5 评 S~D · F 全屏 · Shift+←/→ 快进退 · E 外部播放器
+              </span>
+              <div className="flex-1" />
+              <button
+                type="button"
+                onClick={handleCloseModal}
+                className="flex items-center gap-1.5 text-white/70 hover:text-white"
+              >
+                <kbd className="rounded border border-white/20 px-1.5 py-0.5 text-[10px]">Esc</kbd>
+                <span className="text-[11px]">关闭</span>
+              </button>
+            </div>
+          )}
+
+          {isFullscreen && (
+            <div
+              className={`pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between bg-gradient-to-b from-black/75 to-transparent px-6 pb-8 pt-4 transition-opacity duration-200 ${
+                fsControlsVisible || !playing || rateMenuOpen ? 'opacity-100' : 'opacity-0'
+              }`}
             >
-              <kbd className="rounded border border-white/20 px-1.5 py-0.5 text-[10px]">Esc</kbd>
-              <span className="text-[11px]">关闭</span>
-            </button>
-          </div>
+              <span className="truncate text-sm font-medium text-white drop-shadow">
+                {detail.title}
+              </span>
+              {position >= 0 && (
+                <span className="ml-4 shrink-0 font-mono text-xs text-white/75">
+                  {position + 1} / {allVideos.length}
+                </span>
+              )}
+            </div>
+          )}
 
           <div
-            ref={stageRef}
             className={`relative flex min-h-0 flex-1 items-center justify-center overflow-hidden ${
-              showNav ? 'px-[72px]' : ''
+              showNav && !isFullscreen ? 'px-[72px]' : ''
             }`}
           >
             {posterUrl && (
@@ -428,47 +575,157 @@ export function LocalVideoPlayerModal({
                 className="absolute inset-0 h-full w-full scale-110 object-cover opacity-25 blur-2xl"
               />
             )}
-            {playbackError ? (
-              <div className="relative z-10 flex max-w-sm flex-col items-center gap-3 rounded-2xl border border-white/15 bg-black/65 px-6 py-6 text-center text-white backdrop-blur-md">
-                <CircleAlert size={28} className="text-[#FF9500]" />
-                <div className="space-y-1">
-                  <p className="text-sm font-semibold">内置播放器无法解码此视频格式</p>
-                  <p className="text-xs text-white/65">
-                    .MOV / HEVC / ProRes / 部分 MKV 等格式受浏览器内核限制，请直接用本机默认播放器播放
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  disabled={detail.file_missing}
-                  onClick={onOpenExternal}
-                  className="flex h-9 items-center gap-1.5 rounded-lg bg-[#0A84FF] px-4 text-xs font-medium text-white hover:bg-[#0060D5] disabled:opacity-40"
-                >
-                  <ExternalLink size={14} />
-                  用本机默认播放器打开 (E)
-                </button>
+            {playbackError || convertState ? (
+              <div className="relative z-10 flex max-w-md flex-col items-center gap-3 rounded-2xl border border-white/15 bg-black/70 px-6 py-6 text-center text-white backdrop-blur-md">
+                {convertState ? (
+                  <>
+                    <Loader2 size={28} className="animate-spin text-[#0A84FF]" />
+                    <div className="w-full space-y-1.5">
+                      <p className="text-sm font-semibold">正在转为通用 MP4（H.264 + AAC）</p>
+                      <p className="text-xs text-white/75">{convertState.detail}</p>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/15">
+                        <div
+                          className="h-full rounded-full bg-[#0A84FF] transition-all duration-300"
+                          style={{ width: `${Math.max(4, convertState.percent)}%` }}
+                        />
+                      </div>
+                      <p className="font-mono text-[11px] text-white/60">
+                        {convertState.percent}% · 转换完成后自动开始播放
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={onStopConvert}
+                      className="flex h-8 items-center gap-1.5 rounded-lg border border-white/25 bg-white/10 px-3.5 text-xs text-white/85 hover:bg-white/20"
+                    >
+                      <Square size={12} />
+                      取消转换
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <CircleAlert size={28} className="text-[#FF9500]" />
+                    <div className="space-y-1.5">
+                      <p className="text-sm font-semibold">内置播放器无法解码此视频格式</p>
+                      {codecLoading ? (
+                        <p className="flex items-center justify-center gap-1.5 text-xs text-white/65">
+                          <Loader2 size={12} className="animate-spin" />
+                          正在检测视频编码信息…
+                        </p>
+                      ) : codecInfo ? (
+                        <>
+                          <p className="text-xs leading-5 text-white/80">{codecInfo.diagnosis}</p>
+                          <div className="flex flex-wrap items-center justify-center gap-1.5 pt-0.5 text-[10px]">
+                            {codecInfo.videoCodec && (
+                              <span className="rounded bg-white/12 px-2 py-0.5 font-mono text-white/90">
+                                视频: {codecInfo.videoCodec.toUpperCase()}
+                                {codecInfo.pixFmt ? ` (${codecInfo.pixFmt})` : ''}
+                              </span>
+                            )}
+                            {codecInfo.audioCodec && (
+                              <span className="rounded bg-white/12 px-2 py-0.5 font-mono text-white/90">
+                                音频: {codecInfo.audioCodec.toUpperCase()}
+                              </span>
+                            )}
+                            <span className="rounded bg-[#22C55E]/20 px-2 py-0.5 text-[#4ADE80]">
+                              {codecInfo.recommendedMode === 'remux'
+                                ? '支持极速无损转封装'
+                                : '自动硬件加速转 H.264'}
+                            </span>
+                          </div>
+                        </>
+                      ) : (
+                        <p className="text-xs text-white/65">
+                          常见原因：H.265/HEVC、10-bit 色深、AC-3 音频或 .MOV/.MKV 封装不被内置浏览器内核支持
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={detail.file_missing}
+                        onClick={() => void handleTriggerConvert(true)}
+                        className="flex h-9 items-center gap-1.5 rounded-lg bg-[#0A84FF] px-4 text-xs font-medium text-white hover:bg-[#0060D5] disabled:opacity-40"
+                      >
+                        <RefreshCw size={13} />
+                        一键转为通用 MP4（替换原文件）
+                      </button>
+                      <button
+                        type="button"
+                        disabled={detail.file_missing}
+                        onClick={() => void handleTriggerConvert(false)}
+                        className="flex h-9 items-center gap-1.5 rounded-lg border border-white/25 bg-white/10 px-3 text-xs text-white/90 hover:bg-white/20 disabled:opacity-40"
+                      >
+                        保留原文件另存 MP4
+                      </button>
+                      <button
+                        type="button"
+                        disabled={detail.file_missing}
+                        onClick={onOpenExternal}
+                        className="flex h-9 items-center gap-1.5 rounded-lg border border-white/25 bg-white/10 px-3 text-xs text-white/90 hover:bg-white/20 disabled:opacity-40"
+                      >
+                        <ExternalLink size={13} />
+                        外部播放器打开 (E)
+                      </button>
+                    </div>
+                  </>
+                )}
               </div>
             ) : (
-              <video
-                ref={videoRef}
-                key={detail.file_url_path}
-                src={toMediaSrc(detail.file_url_path)}
-                poster={posterUrl || undefined}
-                className="relative h-full max-w-full object-contain"
-                autoPlay
-                loop={loop}
-                playsInline
-                onPlay={() => setPlaying(true)}
-                onPause={() => {
-                  setPlaying(false)
-                  persistPlaybackProgress()
-                }}
-                onEnded={() => {
-                  persistPlaybackProgress(true)
-                  if (!loop && autoNext && showNav) {
-                    selectAdjacent(1)
+              <>
+                {noVideoPicture && (
+                  <div className="absolute left-1/2 top-4 z-20 flex max-w-[90%] -translate-x-1/2 flex-wrap items-center justify-center gap-2 rounded-xl border border-[#FF9500]/45 bg-black/80 px-3.5 py-2 text-xs text-white shadow-lg backdrop-blur-md">
+                    <CircleAlert size={14} className="shrink-0 text-[#FF9500]" />
+                    <span>
+                      {codecInfo?.diagnosis ||
+                        '检测到有声无画（通常是 H.265 / 10-bit 编码浏览器不支持解码）'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleTriggerConvert(true)}
+                      className="rounded-md bg-[#0A84FF] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#0060D5]"
+                    >
+                      一键转为通用 MP4
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onOpenExternal}
+                      className="rounded-md border border-white/25 px-2 py-1 text-[11px] text-white/90 hover:bg-white/15"
+                    >
+                      外部打开
+                    </button>
+                  </div>
+                )}
+                <video
+                  ref={videoRef}
+                  key={`${detail.file_url_path}:${detail.file_hash}:${detail.file_size}`}
+                  src={
+                    detail.file_hash
+                      ? `${toMediaSrc(detail.file_url_path)}?v=${encodeURIComponent(detail.file_hash)}`
+                      : toMediaSrc(detail.file_url_path)
                   }
-                }}
-                onError={() => setPlaybackError(true)}
+                  poster={posterUrl || undefined}
+                  className="relative h-full max-w-full object-contain"
+                  autoPlay
+                  loop={loop}
+                  playsInline
+                  onPlay={() => setPlaying(true)}
+                  onPause={() => {
+                    setPlaying(false)
+                    persistPlaybackProgress()
+                  }}
+                  onEnded={() => {
+                    persistPlaybackProgress(true)
+                    if (!loop && autoNext && showNav) {
+                      selectAdjacent(1)
+                    }
+                  }}
+                  onError={() => setPlaybackError(true)}
+                  onLoadedData={(e) => {
+                    if (e.currentTarget.videoWidth === 0) {
+                      setNoVideoPicture(true)
+                    }
+                  }}
                 onTimeUpdate={(e) => {
                   const t = e.currentTarget.currentTime
                   setCurrentTime(t)
@@ -501,8 +758,10 @@ export function LocalVideoPlayerModal({
                   setVolume(e.currentTarget.volume)
                   setIsMuted(e.currentTarget.muted)
                 }}
-                onClick={togglePlay}
-              />
+                  onClick={togglePlay}
+                  onDoubleClick={toggleFullscreen}
+                />
+              </>
             )}
             {showNav && (
               <>
@@ -528,8 +787,30 @@ export function LocalVideoPlayerModal({
             )}
           </div>
 
-          {/* 播放控制条 */}
-          <div className="flex shrink-0 flex-col gap-2 px-5 pb-3.5 pt-1.5">
+          {/* 播放控制条（全屏时悬浮底部，鼠标静止自动淡出，移入/暂停时显示） */}
+          <div
+            onMouseEnter={() => {
+              if (isFullscreen) {
+                setFsControlsVisible(true)
+                if (fsHideTimerRef.current !== null) {
+                  window.clearTimeout(fsHideTimerRef.current)
+                  fsHideTimerRef.current = null
+                }
+              }
+            }}
+            onMouseMove={(e) => {
+              if (isFullscreen) e.stopPropagation()
+            }}
+            className={
+              isFullscreen
+                ? `absolute inset-x-0 bottom-0 z-20 flex flex-col gap-2 bg-gradient-to-t from-black/85 via-black/55 to-transparent px-6 pb-5 pt-10 transition-opacity duration-200 ${
+                    fsControlsVisible || !playing || rateMenuOpen
+                      ? 'opacity-100'
+                      : 'pointer-events-none opacity-0'
+                  }`
+                : 'flex shrink-0 flex-col gap-2 px-5 pb-3.5 pt-1.5'
+            }
+          >
             <div
               ref={progressRef}
               className="relative flex h-3.5 cursor-pointer items-center"
@@ -686,14 +967,11 @@ export function LocalVideoPlayerModal({
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  if (document.fullscreenElement) void document.exitFullscreen()
-                  else void stageRef.current?.requestFullscreen()
-                }}
+                onClick={toggleFullscreen}
                 className="text-white/70 hover:text-white"
-                title="全屏"
+                title={isFullscreen ? '退出全屏 (F / Esc)' : '全屏 (F)'}
               >
-                <Maximize size={16} />
+                {isFullscreen ? <Minimize size={16} /> : <Maximize size={16} />}
               </button>
             </div>
           </div>
@@ -883,11 +1161,33 @@ export function LocalVideoPlayerModal({
                 type="button"
                 disabled={detail.file_missing}
                 onClick={onOpenExternal}
-                className="col-span-2 flex h-8 items-center justify-center gap-1.5 rounded-[6px] border border-[#0A84FF]/35 bg-[#E8F0FE] text-xs font-medium text-[#0A84FF] hover:bg-[#D2E3FC] disabled:opacity-40"
+                className="flex h-8 items-center justify-center gap-1.5 rounded-[6px] border border-[#0A84FF]/35 bg-[#E8F0FE] text-xs font-medium text-[#0A84FF] hover:bg-[#D2E3FC] disabled:opacity-40"
               >
                 <ExternalLink size={12} />
-                用本机默认播放器打开 (E)
+                外部播放器 (E)
               </button>
+              {convertState ? (
+                <button
+                  type="button"
+                  onClick={onStopConvert}
+                  className="flex h-8 items-center justify-center gap-1 rounded-[6px] bg-[#FF9500] text-xs font-medium text-white hover:opacity-90"
+                  title={convertState.detail}
+                >
+                  <Loader2 size={12} className="animate-spin" />
+                  转码 {convertState.percent}%（点取消）
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={detail.file_missing}
+                  onClick={() => void handleTriggerConvert(true)}
+                  className="flex h-8 items-center justify-center gap-1 rounded-[6px] border border-[var(--border)] bg-white text-xs text-[var(--text-primary)] hover:bg-[var(--surface-muted)] disabled:opacity-40"
+                  title="转为 8-bit H.264 + AAC 通用 MP4（自动优先无损转封装 / 显卡硬编），保留全部评级与分析"
+                >
+                  <RefreshCw size={12} />
+                  转为通用 MP4
+                </button>
+              )}
               {isAnalyzing ? (
                 <button
                   type="button"

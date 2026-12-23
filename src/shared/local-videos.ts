@@ -92,6 +92,23 @@ export interface LocalVideoRootInfo {
   videoCount: number
 }
 
+export interface LocalVideoCodecInfo {
+  container: string
+  videoCodec: string
+  videoProfile: string
+  pixFmt: string
+  audioCodec: string
+  width: number
+  height: number
+  duration: number
+  diagnosis: string
+  recommendedMode: 'remux' | 'transcode'
+}
+
+export interface LocalVideoConvertStartResult {
+  started: number
+}
+
 export interface LocalVideoProgressEvent {
   id: number
   status: LocalVideoAnalysisStatus
@@ -102,4 +119,12 @@ export interface LocalVideoProgressEvent {
   metaUpdated?: boolean
   item?: LocalVideoItem
   metaPending?: number
+  /** 转码为通用 MP4 进度事件 */
+  converting?: boolean
+  convertPercent?: number
+  convertDetail?: string
+  convertDone?: boolean
+  convertError?: string
+  /** 保留原文件模式下新生成的条目（非替换） */
+  convertedNewItem?: LocalVideoItem
 }

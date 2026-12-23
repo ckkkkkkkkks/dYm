@@ -39,7 +39,7 @@ import {
 import { LiveCheckDialog } from '@/components/dialogs/LiveCheckDialog'
 import { toast } from 'sonner'
 import { formatBytes, formatDuration, formatUnixTime } from '@/lib/format'
-import { cn } from '@/lib/utils'
+import { cn, toMediaSrc } from '@/lib/utils'
 
 const STATUS_CONFIG: Record<LiveRecord['status'], { label: string; bg: string; text: string }> = {
   recording: { label: '录制中', bg: 'bg-red-50', text: 'text-red-600' },
@@ -459,7 +459,7 @@ export default function LiveRecordPage(): React.JSX.Element {
                       <div className="aspect-[9/16] bg-[#F2F2F4] relative">
                         {rec.cover_path ? (
                           <img
-                            src={`local://file${rec.cover_path}`}
+                            src={toMediaSrc(rec.cover_path)}
                             alt=""
                             className="w-full h-full object-cover"
                           />

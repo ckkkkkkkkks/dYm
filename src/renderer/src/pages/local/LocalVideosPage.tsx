@@ -202,8 +202,13 @@ export default function LocalVideosPage(): React.JSX.Element {
 
   // 后台状态与播放器
   const [stageMap, setStageMap] = useState<Record<number, string>>({})
+  const [convertMap, setConvertMap] = useState<Record<number, { percent: number; detail: string }>>(
+    {}
+  )
   const [metaPending, setMetaPending] = useState(0)
   const [activeVideoId, setActiveVideoId] = useState<number | null>(null)
+  const [convertTargets, setConvertTargets] = useState<number[] | null>(null)
+  const [convertReplaceOriginal, setConvertReplaceOriginal] = useState(true)
 
   // 无限滚动分批渲染（8000+ 视频零卡顿）
   const [visibleCount, setVisibleCount] = useState(PAGE_BATCH_SIZE)
@@ -297,6 +302,38 @@ export default function LocalVideosPage(): React.JSX.Element {
   useEffect(() => {
     void loadVideos()
     const unsubscribe = window.api.localVideos.onProgress((event) => {
+      if (event.converting !== undefined || event.convertDone || event.convertError) {
+        if (event.converting) {
+          setConvertMap((prev) => ({
+            ...prev,
+            [event.id]: {
+              percent: event.convertPercent ?? prev[event.id]?.percent ?? 0,
+              detail: event.convertDetail ?? prev[event.id]?.detail ?? '转换中…'
+            }
+          }))
+          return
+        }
+        setConvertMap((prev) => {
+          if (!(event.id in prev)) return prev
+          const next = { ...prev }
+          delete next[event.id]
+          return next
+        })
+        if (event.convertDone) {
+          if (event.item) {
+            const updated = event.item
+            setVideos((prev) => prev.map((v) => (v.id === updated.id ? updated : v)))
+            toast.success(`「${updated.title}」已转为通用 MP4`)
+          } else if (event.convertedNewItem) {
+            const created = event.convertedNewItem
+            setVideos((prev) => [created, ...prev.filter((v) => v.id !== created.id)])
+            toast.success(`已另存通用 MP4：「${created.title}」`)
+          }
+        } else if (event.convertError) {
+          toast.error(`转码失败：${event.convertError}`)
+        }
+        return
+      }
       if (event.metaUpdated) {
         const pending = event.metaPending ?? 0
         setMetaPending(pending)
@@ -1111,6 +1148,34 @@ export default function LocalVideosPage(): React.JSX.Element {
     }
   }
 
+  const handleConvertIds = async (ids: number[], replaceOriginal: boolean): Promise<void> => {
+    if (ids.length === 0) return
+    try {
+      const res = await window.api.localVideos.convertToMp4(ids, replaceOriginal)
+      if (res.started > 0) {
+        toast.success(`已加入通用 MP4 转换队列（${res.started} 个视频）`)
+      } else {
+        toast.info('选中的视频已在转换中')
+      }
+    } catch (error) {
+      toast.error(`启动转换失败：${(error as Error).message}`)
+    }
+  }
+
+  const handleStopConvert = async (): Promise<void> => {
+    try {
+      await window.api.localVideos.stopConvert()
+      toast.info('正在取消转码…')
+    } catch (error) {
+      toast.error(`取消失败：${(error as Error).message}`)
+    }
+  }
+
+  const openConvertDialog = (ids: number[]): void => {
+    setConvertReplaceOriginal(true)
+    setConvertTargets(ids)
+  }
+
   const handleRateSingle = async (id: number, rating: ManualRating): Promise<void> => {
     try {
       await window.api.localVideos.setRating(id, rating)
@@ -1293,10 +1358,12 @@ export default function LocalVideosPage(): React.JSX.Element {
             isSelected={selectedIds.has(video.id)}
             multiSelectMode={selectedIds.size > 0}
             stageText={stageMap[video.id]}
+            convertPercent={convertMap[video.id]?.percent}
             onClick={handleCardClick}
             onPlay={(id) => setActiveVideoId(id)}
             onRate={(id, rating) => void handleRateSingle(id, rating)}
             onAnalyze={(id) => void handleAnalyzeIds([id])}
+            onConvert={(id) => openConvertDialog([id])}
             onRename={openRenameVideoDialog}
             onMove={(id) => void openMoveDialog([id])}
             onOpenFolder={(id) =>
@@ -1372,6 +1439,19 @@ export default function LocalVideosPage(): React.JSX.Element {
               <span className="inline-flex items-center gap-1 rounded-full bg-[#E8F0FE] px-2 py-0.5 text-[11px] font-medium text-[#0A84FF]">
                 <Loader2 size={11} className="animate-spin" />
                 正在逐个生成封面（剩余 {metaPending} 个）
+              </span>
+            )}
+            {Object.keys(convertMap).length > 0 && (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[#FF9500]/15 px-2.5 py-0.5 text-[11px] font-medium text-[#C96B00]">
+                <Loader2 size={11} className="animate-spin" />
+                正在转通用 MP4（{Object.keys(convertMap).length} 个）
+                <button
+                  type="button"
+                  onClick={() => void handleStopConvert()}
+                  className="ml-0.5 underline hover:text-[#FF3B30]"
+                >
+                  取消
+                </button>
               </span>
             )}
           </div>
@@ -2041,6 +2121,15 @@ export default function LocalVideosPage(): React.JSX.Element {
             <Button
               variant="outline"
               size="sm"
+              onClick={() => openConvertDialog(Array.from(selectedIds))}
+              className="h-7 gap-1 border-[var(--border)] bg-white px-2.5 text-xs text-[var(--text-primary)] hover:bg-[var(--surface-muted)]"
+            >
+              <RefreshCw size={12} />
+              转通用 MP4
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
               disabled={moving}
               onClick={() => void openMoveDialog(Array.from(selectedIds))}
               className="h-7 gap-1 border-[var(--border)] bg-white px-2.5 text-xs text-[var(--text-primary)] hover:bg-[var(--surface-muted)]"
@@ -2067,6 +2156,7 @@ export default function LocalVideosPage(): React.JSX.Element {
           video={activeVideo}
           allVideos={filteredVideos}
           stageText={stageMap[activeVideo.id]}
+          convertState={convertMap[activeVideo.id]}
           onClose={() => setActiveVideoId(null)}
           onSelectVideo={(id) => setActiveVideoId(id)}
           onRate={(rating) => void handleRateSingle(activeVideo.id, rating)}
@@ -2075,6 +2165,10 @@ export default function LocalVideosPage(): React.JSX.Element {
           onSetCoverAtTime={(seconds) => handleSetCoverAtTime(activeVideo.id, seconds)}
           onAnalyze={() => void handleAnalyzeIds([activeVideo.id])}
           onStopAnalysis={() => void handleStopAnalysis()}
+          onConvertToMp4={(replaceOriginal) =>
+            void handleConvertIds([activeVideo.id], replaceOriginal)
+          }
+          onStopConvert={() => void handleStopConvert()}
           onOpenFolder={() =>
             void window.api.localVideos
               .openFolder(activeVideo.id)
@@ -2202,6 +2296,48 @@ export default function LocalVideosPage(): React.JSX.Element {
               className="bg-[#0A84FF] text-white hover:bg-[#0060D5]"
             >
               {renaming ? '保存中…' : '确认重命名'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* 转为通用 MP4 确认弹窗 */}
+      <Dialog
+        open={Boolean(convertTargets)}
+        onOpenChange={(open) => {
+          if (!open) setConvertTargets(null)
+        }}
+      >
+        <DialogContent className="sm:max-w-[440px]">
+          <DialogHeader>
+            <DialogTitle>转为通用 MP4（H.264 + AAC）</DialogTitle>
+            <DialogDescription>
+              将对选中的 {convertTargets?.length ?? 0}{' '}
+              个视频自动检测编码：本身为 8-bit H.264 的文件将极速无损转封装，HEVC / 10-bit / 其他编码将优先使用显卡硬件加速转码。
+            </DialogDescription>
+          </DialogHeader>
+          <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface-muted)]/60 px-3 py-2.5 text-xs text-[var(--text-primary)]">
+            <Checkbox
+              checked={convertReplaceOriginal}
+              onCheckedChange={(checked) => setConvertReplaceOriginal(Boolean(checked))}
+            />
+            <span>
+              转换成功后替换原文件（自动保留所有评级、标签与 AI 分析，不占双份磁盘空间；取消勾选则保留原文件并另存新 MP4）
+            </span>
+          </label>
+          <DialogFooter className="gap-2 sm:gap-2">
+            <Button variant="outline" onClick={() => setConvertTargets(null)}>
+              取消
+            </Button>
+            <Button
+              onClick={() => {
+                const ids = convertTargets ?? []
+                setConvertTargets(null)
+                void handleConvertIds(ids, convertReplaceOriginal)
+              }}
+              className="bg-[#0A84FF] text-white hover:bg-[#0060D5]"
+            >
+              开始转换
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -2486,10 +2622,12 @@ function LocalVideoCard({
   isSelected,
   multiSelectMode,
   stageText,
+  convertPercent,
   onClick,
   onPlay,
   onRate,
   onAnalyze,
+  onConvert,
   onRename,
   onMove,
   onOpenFolder,
@@ -2500,10 +2638,12 @@ function LocalVideoCard({
   isSelected: boolean
   multiSelectMode: boolean
   stageText?: string
+  convertPercent?: number
   onClick: (video: LocalVideoItem, event: React.MouseEvent) => void
   onPlay: (id: number) => void
   onRate: (id: number, rating: ManualRating) => void
   onAnalyze: (id: number) => void
+  onConvert: (id: number) => void
   onRename: (video: LocalVideoItem) => void
   onMove: (id: number) => void
   onOpenFolder: (id: number) => void
@@ -2586,6 +2726,11 @@ function LocalVideoCard({
               <span className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-[#FF9500]/95 px-1.5 py-0.5 text-[10px] font-medium text-white">
                 <CircleAlert size={10} />
                 文件已丢失
+              </span>
+            ) : convertPercent !== undefined ? (
+              <span className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-[#FF9500]/95 px-1.5 py-0.5 text-[10px] font-medium text-white">
+                <Loader2 size={10} className="animate-spin" />
+                转码 {convertPercent}%
               </span>
             ) : isAnalyzing ? (
               <span className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-[#0A84FF]/90 px-1.5 py-0.5 text-[10px] font-medium text-white">
@@ -2678,6 +2823,14 @@ function LocalVideoCard({
         >
           <ExternalLink size={13} className="mr-2" />
           用本机默认播放器打开
+        </ContextMenuItem>
+        <ContextMenuItem
+          disabled={video.file_missing}
+          onClick={() => onConvert(video.id)}
+          className="h-7 rounded-[6px] px-2 text-xs text-[var(--text-primary)] focus:bg-[var(--surface-muted)]"
+        >
+          <RefreshCw size={13} className="mr-2" />
+          转为通用 MP4…
         </ContextMenuItem>
         <ContextMenuItem
           onClick={() => onAnalyze(video.id)}

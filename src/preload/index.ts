@@ -28,6 +28,8 @@ import type {
 import type { PostAnalysisDetail } from '../shared/analysis'
 import type { PoolStatus } from '../shared/pool'
 import type {
+  LocalVideoCodecInfo,
+  LocalVideoConvertStartResult,
   LocalVideoDuplicateScanResult,
   LocalVideoImportResult,
   LocalVideoItem,
@@ -596,6 +598,12 @@ const localVideosAPI = {
     ipcRenderer.invoke('localVideos:analyze', ids, providerId),
   stopAnalysis: (): Promise<void> => ipcRenderer.invoke('localVideos:stopAnalysis'),
   getAnalyzingIds: (): Promise<number[]> => ipcRenderer.invoke('localVideos:getAnalyzingIds'),
+  getCodecInfo: (id: number): Promise<LocalVideoCodecInfo> =>
+    ipcRenderer.invoke('localVideos:getCodecInfo', id),
+  convertToMp4: (ids: number[], replaceOriginal?: boolean): Promise<LocalVideoConvertStartResult> =>
+    ipcRenderer.invoke('localVideos:convertToMp4', ids, replaceOriginal),
+  stopConvert: (): Promise<void> => ipcRenderer.invoke('localVideos:stopConvert'),
+  getConvertingIds: (): Promise<number[]> => ipcRenderer.invoke('localVideos:getConvertingIds'),
   getPathForFile: (file: File): string => webUtils.getPathForFile(file),
   onProgress: (callback: (event: LocalVideoProgressEvent) => void): (() => void) => {
     const handler = (_e: Electron.IpcRendererEvent, data: LocalVideoProgressEvent): void =>

@@ -27,6 +27,12 @@ import {
   updateLocalVideoManualTags,
   updateLocalVideoRemark
 } from '../services/local-videos'
+import {
+  convertLocalVideosToMp4,
+  getConvertingLocalVideoIds,
+  getLocalVideoCodecInfo,
+  stopLocalVideoConversion
+} from '../services/local-videos/convert'
 
 export function registerLocalVideosIpc(): void {
   initLocalVideosService()
@@ -86,4 +92,12 @@ export function registerLocalVideosIpc(): void {
   )
   ipcMain.handle('localVideos:stopAnalysis', () => stopLocalVideoAnalysis())
   ipcMain.handle('localVideos:getAnalyzingIds', () => getAnalyzingLocalVideoIds())
+  ipcMain.handle('localVideos:getCodecInfo', (_event, id: number) => getLocalVideoCodecInfo(id))
+  ipcMain.handle(
+    'localVideos:convertToMp4',
+    (_event, ids: number[], replaceOriginal = true) =>
+      convertLocalVideosToMp4(Array.isArray(ids) ? ids : [], Boolean(replaceOriginal))
+  )
+  ipcMain.handle('localVideos:stopConvert', () => stopLocalVideoConversion())
+  ipcMain.handle('localVideos:getConvertingIds', () => getConvertingLocalVideoIds())
 }

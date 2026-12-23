@@ -18,6 +18,8 @@ import type {
 import type { PostAnalysisDetail } from '../shared/analysis'
 import type { PoolStatus } from '../shared/pool'
 import type {
+  LocalVideoCodecInfo,
+  LocalVideoConvertStartResult,
   LocalVideoDuplicateScanResult,
   LocalVideoImportResult,
   LocalVideoItem,
@@ -968,6 +970,13 @@ declare global {
     analyze: (ids: number[], providerId?: string | null) => Promise<{ started: number }>
     stopAnalysis: () => Promise<void>
     getAnalyzingIds: () => Promise<number[]>
+    getCodecInfo: (id: number) => Promise<LocalVideoCodecInfo>
+    convertToMp4: (
+      ids: number[],
+      replaceOriginal?: boolean
+    ) => Promise<LocalVideoConvertStartResult>
+    stopConvert: () => Promise<void>
+    getConvertingIds: () => Promise<number[]>
     getPathForFile: (file: File) => string
     onProgress: (callback: (event: LocalVideoProgressEvent) => void) => () => void
   }
