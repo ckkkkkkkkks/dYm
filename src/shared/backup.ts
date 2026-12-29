@@ -11,6 +11,11 @@ export interface BackupDatabaseResult {
   size?: number
 }
 
+export interface RestoreDatabaseResult {
+  canceled: boolean
+  preRestoreBackupPath?: string
+}
+
 export interface MetadataExportResult {
   canceled: boolean
   path?: string

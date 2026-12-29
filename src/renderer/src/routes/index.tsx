@@ -24,6 +24,7 @@ const TagWorkbenchPage = lazy(() => import('@/pages/tags/TagWorkbenchPage'))
 const VideoTagEditPage = lazy(() => import('@/pages/tags/VideoTagEditPage'))
 const TagLibraryPage = lazy(() => import('@/pages/tags/TagLibraryPage'))
 const LocalVideosPage = lazy(() => import('@/pages/local/LocalVideosPage'))
+const PlaylistsPage = lazy(() => import('@/pages/playlists/PlaylistsPage'))
 
 export const router = createHashRouter([
   {
@@ -33,6 +34,7 @@ export const router = createHashRouter([
       { index: true, element: <DashboardPage /> },
       { path: 'browse', element: <BrowsePage /> },
       { path: 'local', element: <LocalVideosPage /> },
+      { path: 'playlists', element: <PlaylistsPage /> },
       {
         path: 'library',
         element: <LibraryLayout />,

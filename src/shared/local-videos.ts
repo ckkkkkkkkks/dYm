@@ -26,6 +26,10 @@ export interface LocalVideoItem {
   remark: string
   /** 上次播放进度（秒），长视频续播用 */
   last_position: number
+  /** 累计播放次数 */
+  play_count: number
+  /** 最近一次观看时间戳（Unix 秒，0 表示未看过） */
+  last_played_at: number
   analysis_status: LocalVideoAnalysisStatus
   analysis_error: string | null
   analysis_model: string | null
@@ -70,6 +74,36 @@ export interface LocalVideoRenameFolderResult {
   oldPath: string
   newPath: string
   updated: number
+}
+
+export interface LocalVideoBatchRenameItem {
+  id: number
+  newTitle: string
+}
+
+export interface LocalVideoBatchRenameResult {
+  renamed: number
+  skipped: number
+  failed: number
+  errors: string[]
+}
+
+export type LocalVideoArchiveStructure = 'flat' | 'by_rating' | 'by_tag' | 'by_rating_tag'
+
+export interface LocalVideoArchiveOptions {
+  ids: number[]
+  targetDir?: string
+  mode: 'copy' | 'move'
+  structure: LocalVideoArchiveStructure
+}
+
+export interface LocalVideoArchiveResult {
+  canceled: boolean
+  processed: number
+  skipped: number
+  failed: number
+  targetDir: string
+  errors: string[]
 }
 
 export interface LocalVideoDuplicateGroup {

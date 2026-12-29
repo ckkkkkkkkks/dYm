@@ -7,14 +7,20 @@ import {
   BellDot,
   CheckCircle2,
   CircleDot,
+  Film,
+  ListVideo,
   Radio,
   RefreshCw,
-  Sparkles
+  ShieldCheck,
+  Sparkles,
+  Star
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { toast } from 'sonner'
 import type { AnalysisJobView } from '@shared/ai'
+import type { BackupConfig } from '@shared/backup'
+import { RATING_BADGE_CLASSES } from '@shared/rating'
 import { formatBytes } from '@/lib/format'
 import { isJobActive, jobProgress } from '@/pages/analysis/shared'
 
@@ -102,6 +108,7 @@ export default function DashboardPage(): React.JSX.Element {
   const [unanalyzedCount, setUnanalyzedCount] = useState<number | null>(null)
   const [logs, setLogs] = useState<SchedulerLog[]>([])
   const [cookieConfigured, setCookieConfigured] = useState<boolean | null>(null)
+  const [backupConfig, setBackupConfig] = useState<BackupConfig | null>(null)
   const [filter, setFilter] = useState<ActivityFilter>('all')
   const [loading, setLoading] = useState(true)
 
@@ -143,7 +150,8 @@ export default function DashboardPage(): React.JSX.Element {
       jobsResult,
       countResult,
       logsResult,
-      cookieResult
+      cookieResult,
+      backupResult
     ] = await Promise.allSettled([
       window.api.dashboard.getOverview(),
       window.api.dashboard.getDownloadTrend(30),
@@ -151,7 +159,8 @@ export default function DashboardPage(): React.JSX.Element {
       window.api.analysis.listJobs(),
       window.api.analysis.getUnanalyzedCount(),
       window.api.scheduler.getLogs(),
-      window.api.settings.get('douyin_cookie')
+      window.api.settings.get('douyin_cookie'),
+      window.api.system.getBackupConfig()
     ])
 
     if (overviewResult.status === 'fulfilled') setOverview(overviewResult.value)
@@ -161,6 +170,7 @@ export default function DashboardPage(): React.JSX.Element {
     if (countResult.status === 'fulfilled') setUnanalyzedCount(countResult.value)
     if (logsResult.status === 'fulfilled') setLogs(logsResult.value)
     if (cookieResult.status === 'fulfilled') setCookieConfigured(Boolean(cookieResult.value))
+    if (backupResult.status === 'fulfilled') setBackupConfig(backupResult.value)
 
     await Promise.all([refreshTasks(), refreshLive()])
     setLoading(false)
@@ -336,7 +346,13 @@ export default function DashboardPage(): React.JSX.Element {
             {overview && (
               <>
                 <HeaderStat label="创作者" value={overview.totalUsers.toLocaleString()} />
-                <HeaderStat label="视频" value={overview.totalPosts.toLocaleString()} separated />
+                <HeaderStat label="抖音作品" value={overview.totalPosts.toLocaleString()} separated />
+                <HeaderStat
+                  label="本地视频"
+                  value={(overview.localVideosCount ?? 0).toLocaleString()}
+                  suffix={overview.localVideosSize ? formatBytes(overview.localVideosSize) : undefined}
+                  separated
+                />
                 <HeaderStat
                   label="已分析"
                   value={overview.analyzedPosts.toLocaleString()}
@@ -556,6 +572,82 @@ export default function DashboardPage(): React.JSX.Element {
                 </div>
               )}
             </ChartCard>
+
+            {/* 全库手动评级分布 + 本地库/播单/备份摘要 */}
+            {overview && (
+              <section className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <Star size={16} className="text-amber-500" />
+                    <h2 className="text-sm font-semibold">全库评级分布与资产总览</h2>
+                  </div>
+                  <div className="flex items-center gap-3 text-xs text-[var(--text-secondary)]">
+                    <Link
+                      to="/local"
+                      className="inline-flex items-center gap-1 hover:text-[var(--accent)]"
+                    >
+                      <Film size={13} />
+                      本地已评 {(overview.localVideosRated ?? 0).toLocaleString()} /{' '}
+                      {(overview.localVideosCount ?? 0).toLocaleString()}
+                    </Link>
+                    <Link
+                      to="/playlists"
+                      className="inline-flex items-center gap-1 hover:text-[var(--accent)]"
+                    >
+                      <ListVideo size={13} />
+                      播单 {(overview.playlistsCount ?? 0).toLocaleString()}
+                    </Link>
+                    <Link
+                      to="/settings/backup"
+                      className="inline-flex items-center gap-1 hover:text-[var(--accent)]"
+                    >
+                      <ShieldCheck
+                        size={13}
+                        className={backupConfig?.enabled ? 'text-emerald-600' : 'text-amber-500'}
+                      />
+                      {backupConfig?.enabled
+                        ? backupConfig.lastBackupAt
+                          ? `自动备份于 ${new Date(backupConfig.lastBackupAt).toLocaleDateString('zh-CN')}`
+                          : '自动备份已开'
+                        : '未开启自动备份'}
+                    </Link>
+                  </div>
+                </div>
+                <div className="grid grid-cols-5 gap-2.5">
+                  {(overview.ratingDistribution ?? []).map((row) => (
+                    <div
+                      key={row.tier}
+                      className="rounded-lg border border-[var(--border)] bg-[var(--surface-muted)]/40 p-3"
+                    >
+                      <div className="mb-2 flex items-center justify-between">
+                        <span
+                          className={`inline-flex h-5 w-5 items-center justify-center rounded border font-mono text-xs font-bold ${RATING_BADGE_CLASSES[row.tier].badge}`}
+                        >
+                          {row.tier}
+                        </span>
+                        <span className="font-mono text-xs font-semibold text-[var(--text-primary)]">
+                          {(row.users + row.posts + row.localVideos).toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="space-y-0.5 text-[11px] text-[var(--text-secondary)]">
+                        <div className="flex justify-between">
+                          <span>创作者</span>
+                          <span className="font-mono">{row.users.toLocaleString()}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span>抖音</span>
+                          <span className="font-mono">{row.posts.toLocaleString()}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span>本地</span>
+                          <span className="font-mono">{row.localVideos.toLocaleString()}</span>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
           </div>
 
           <section className="flex min-h-0 flex-col rounded-xl border border-[var(--border)] bg-[var(--surface)] p-5">

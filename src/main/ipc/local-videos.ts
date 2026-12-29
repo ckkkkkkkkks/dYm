@@ -1,8 +1,10 @@
 import { ipcMain } from 'electron'
 import {
   analyzeLocalVideos,
+  archiveLocalVideosByRule,
   batchAddLocalVideoTags,
   batchRateLocalVideos,
+  batchRenameLocalVideos,
   findDuplicateLocalVideos,
   getAnalyzingLocalVideoIds,
   getLocalVideoDetail,
@@ -16,6 +18,7 @@ import {
   pickAndImportLocalFiles,
   pickAndImportLocalFolder,
   rateLocalVideo,
+  recordPlayLocalVideo,
   removeLocalVideoRoot,
   removeLocalVideos,
   renameLocalFolder,
@@ -35,7 +38,11 @@ import {
   stopIncompatibleLocalVideosScan,
   stopLocalVideoConversion
 } from '../services/local-videos/convert'
-import type { LocalVideoPlaybackCaps } from '../../shared/local-videos'
+import type {
+  LocalVideoArchiveOptions,
+  LocalVideoBatchRenameItem,
+  LocalVideoPlaybackCaps
+} from '../../shared/local-videos'
 
 export function registerLocalVideosIpc(): void {
   initLocalVideosService()
@@ -84,6 +91,13 @@ export function registerLocalVideosIpc(): void {
   )
   ipcMain.handle('localVideos:saveProgress', (_event, id: number, seconds: number) =>
     saveLocalVideoProgress(id, seconds)
+  )
+  ipcMain.handle('localVideos:recordPlay', (_event, id: number) => recordPlayLocalVideo(id))
+  ipcMain.handle('localVideos:batchRename', (_event, items: LocalVideoBatchRenameItem[]) =>
+    batchRenameLocalVideos(Array.isArray(items) ? items : [])
+  )
+  ipcMain.handle('localVideos:archiveByRule', (_event, options: LocalVideoArchiveOptions) =>
+    archiveLocalVideosByRule(options)
   )
   ipcMain.handle('localVideos:setCoverAtTime', (_event, id: number, seconds: number) =>
     setLocalVideoCoverAtTime(id, seconds)

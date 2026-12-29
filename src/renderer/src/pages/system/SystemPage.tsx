@@ -47,6 +47,8 @@ export default function SystemPage() {
   const [useVideoFrameCover, setUseVideoFrameCover] = useState(false)
   const [videoCoverFrameSeconds, setVideoCoverFrameSeconds] = useState('1')
   const [syncOnlyAfterLatest, setSyncOnlyAfterLatest] = useState(false)
+  const [webAccessPin, setWebAccessPin] = useState('')
+  const [screenshotDir, setScreenshotDir] = useState('')
   const originalDownloadPath = useRef('')
 
   // 迁移
@@ -130,6 +132,8 @@ export default function SystemPage() {
       setUseVideoFrameCover(settings.use_video_frame_cover === 'true')
       setVideoCoverFrameSeconds(settings.video_cover_frame_seconds ?? '1')
       setSyncOnlyAfterLatest(settings.sync_only_after_latest === 'true')
+      setWebAccessPin(settings.web_access_pin || '')
+      setScreenshotDir(settings.screenshot_dir || '')
       setCollectEnabled(settings.collect_sync_enabled === 'true')
       setCollectBaseUrl(settings.collect_sync_base_url || 'https://dymserver.everless.app')
       setCollectToken(settings.collect_sync_token || '')
@@ -327,6 +331,8 @@ export default function SystemPage() {
       'sync_only_after_latest',
       syncOnlyAfterLatest ? 'true' : 'false'
     )
+    await window.api.settings.set('web_access_pin', webAccessPin.trim())
+    await window.api.settings.set('screenshot_dir', screenshotDir.trim())
     originalDownloadPath.current = downloadPath
     toast.success('下载设置已保存')
   }
@@ -893,6 +899,54 @@ export default function SystemPage() {
                             }`}
                           />
                         </button>
+                      </div>
+
+                      {/* 局域网网页端访问密码（PIN） */}
+                      <div className="flex flex-col gap-3 py-4 md:flex-row md:items-center md:justify-between">
+                        <div>
+                          <p className="text-sm text-[#1D1D1F]">局域网网页端访问密码（PIN）</p>
+                          <p className="text-xs text-[#A1A1A6] mt-1">
+                            设置后，手机 / iPad 访问局域网网页端（端口 38595）需要先输入此密码解锁；留空则免密访问
+                          </p>
+                        </div>
+                        <input
+                          type="password"
+                          value={webAccessPin}
+                          onChange={(e) => setWebAccessPin(e.target.value)}
+                          placeholder="留空不设密码"
+                          maxLength={32}
+                          className="h-9 w-44 rounded-lg border border-[#E5E5E7] bg-white px-3 text-sm text-[#1D1D1F] focus:border-[#0A84FF] focus:outline-none"
+                        />
+                      </div>
+
+                      {/* 播放器原画截图保存目录 */}
+                      <div className="flex flex-col gap-3 py-4 md:flex-row md:items-center md:justify-between">
+                        <div className="min-w-0">
+                          <p className="text-sm text-[#1D1D1F]">播放器原画截图保存目录</p>
+                          <p className="text-xs text-[#A1A1A6] mt-1">
+                            在播放器按 S 键保存原画 PNG 截图的目标文件夹；留空默认存到系统「图片/dYm-Screenshots」
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <input
+                            type="text"
+                            value={screenshotDir}
+                            onChange={(e) => setScreenshotDir(e.target.value)}
+                            placeholder="默认：图片/dYm-Screenshots"
+                            className="h-9 w-56 rounded-lg border border-[#E5E5E7] bg-white px-3 text-xs text-[#1D1D1F] focus:border-[#0A84FF] focus:outline-none"
+                          />
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const picked = await window.api.system.openDirectoryDialog()
+                              if (picked) setScreenshotDir(picked)
+                            }}
+                            className="flex h-9 items-center gap-1 rounded-lg border border-[#E5E5E7] bg-white px-3 text-xs text-[#1D1D1F] hover:bg-[#F2F2F4]"
+                          >
+                            <FolderOpen className="h-3.5 w-3.5" />
+                            选择
+                          </button>
+                        </div>
                       </div>
                     </div>
 

@@ -1,8 +1,19 @@
-import { BrowserWindow, dialog } from 'electron'
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'fs'
+import Database from 'better-sqlite3'
+import { app, BrowserWindow, dialog, shell } from 'electron'
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  unlinkSync,
+  writeFileSync
+} from 'fs'
 import { join } from 'path'
 import {
   addTagsToPosts,
+  closeDatabase,
   getDatabase,
   getSetting,
   setSetting
@@ -12,7 +23,8 @@ import type {
   BackupConfig,
   BackupDatabaseResult,
   MetadataExportResult,
-  MetadataImportResult
+  MetadataImportResult,
+  RestoreDatabaseResult
 } from '../../shared/backup'
 
 const AUTO_BACKUP_ENABLED_KEY = 'auto_backup_enabled'
@@ -107,6 +119,74 @@ export async function backupDatabaseToDialog(): Promise<BackupDatabaseResult> {
   await getDatabase().backup(res.filePath)
   const size = existsSync(res.filePath) ? statSync(res.filePath).size : 0
   return { canceled: false, path: res.filePath, size }
+}
+
+export async function openAutoBackupDirectory(): Promise<void> {
+  const cfg = getBackupConfig()
+  if (!cfg.dir) throw new Error('尚未设置自动备份目录')
+  if (!existsSync(cfg.dir)) mkdirSync(cfg.dir, { recursive: true })
+  const failure = await shell.openPath(cfg.dir)
+  if (failure) throw new Error(failure)
+}
+
+export async function restoreDatabaseFromDialog(): Promise<RestoreDatabaseResult> {
+  const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+  const options: Electron.OpenDialogOptions = {
+    title: '选择要还原的数据库备份文件（.db）',
+    properties: ['openFile'],
+    filters: [
+      { name: 'SQLite 数据库备份', extensions: ['db', 'sqlite', 'sqlite3'] },
+      { name: '所有文件', extensions: ['*'] }
+    ]
+  }
+  const res = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+  if (res.canceled || res.filePaths.length === 0) return { canceled: true }
+
+  const sourcePath = res.filePaths[0]
+  if (!existsSync(sourcePath)) throw new Error('所选备份文件不存在')
+
+  // 校验是否为合法的 dYm SQLite 数据库
+  let testDb: Database.Database | null = null
+  try {
+    testDb = new Database(sourcePath, { readonly: true, fileMustExist: true })
+    const tables = testDb
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+      .all() as { name: string }[]
+    const names = new Set(tables.map((t) => t.name))
+    if (!names.has('users') || !names.has('posts') || !names.has('settings')) {
+      throw new Error('该文件不是有效的 dYm 数据库备份（缺少核心数据表）')
+    }
+  } finally {
+    if (testDb) testDb.close()
+  }
+
+  // 还原前先自动热备一份当前库，防止误选旧库造成损失
+  const safetyDir = join(app.getPath('userData'), 'pre-restore-backups')
+  if (!existsSync(safetyDir)) mkdirSync(safetyDir, { recursive: true })
+  const preRestoreBackupPath = join(safetyDir, `dym-before-restore-${formatTimestamp()}.db`)
+  await getDatabase().backup(preRestoreBackupPath)
+
+  const targetPath = join(app.getPath('userData'), 'data.db')
+  closeDatabase()
+
+  for (const suffix of ['-wal', '-shm']) {
+    const sidecar = targetPath + suffix
+    if (existsSync(sidecar)) {
+      try {
+        unlinkSync(sidecar)
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+  copyFileSync(sourcePath, targetPath)
+
+  setTimeout(() => {
+    app.relaunch()
+    app.exit(0)
+  }, 350)
+
+  return { canceled: false, preRestoreBackupPath }
 }
 
 export async function runRollingBackupNow(): Promise<{ path: string; size: number }> {

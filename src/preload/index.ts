@@ -29,6 +29,10 @@ import type { PostAnalysisDetail } from '../shared/analysis'
 import type { PoolStatus } from '../shared/pool'
 import type {
   IncompatibleScanResult,
+  LocalVideoArchiveOptions,
+  LocalVideoArchiveResult,
+  LocalVideoBatchRenameItem,
+  LocalVideoBatchRenameResult,
   LocalVideoCodecInfo,
   LocalVideoConvertStartResult,
   LocalVideoDuplicateScanResult,
@@ -45,8 +49,17 @@ import type {
   BackupConfig,
   BackupDatabaseResult,
   MetadataExportResult,
-  MetadataImportResult
+  MetadataImportResult,
+  RestoreDatabaseResult
 } from '../shared/backup'
+import type {
+  PlaylistItemEntry,
+  PlaylistItemRef,
+  PlaylistItemType,
+  PlaylistSummary
+} from '../shared/playlists'
+import type { MediaBookmark, MediaBookmarkItemType } from '../shared/bookmarks'
+import type { GlobalSearchResult } from '../shared/search'
 
 const dbAPI = {
   execute: (sql: string, params?: unknown[]): Promise<unknown> =>
@@ -414,10 +427,60 @@ const systemAPI = {
     patch: Partial<Pick<BackupConfig, 'enabled' | 'dir' | 'keep'>>
   ): Promise<BackupConfig> => ipcRenderer.invoke('system:saveBackupConfig', patch),
   backupDatabase: (): Promise<BackupDatabaseResult> => ipcRenderer.invoke('system:backupDatabase'),
+  restoreDatabase: (): Promise<RestoreDatabaseResult> =>
+    ipcRenderer.invoke('system:restoreDatabase'),
+  openAutoBackupDir: (): Promise<void> => ipcRenderer.invoke('system:openAutoBackupDir'),
   runRollingBackupNow: (): Promise<{ path: string; size: number }> =>
     ipcRenderer.invoke('system:runRollingBackupNow'),
   exportMetadata: (): Promise<MetadataExportResult> => ipcRenderer.invoke('system:exportMetadata'),
-  importMetadata: (): Promise<MetadataImportResult> => ipcRenderer.invoke('system:importMetadata')
+  importMetadata: (): Promise<MetadataImportResult> => ipcRenderer.invoke('system:importMetadata'),
+  saveScreenshot: (
+    dataUrl: string,
+    suggestedName: string
+  ): Promise<{ path: string; dir: string }> =>
+    ipcRenderer.invoke('media:saveScreenshot', dataUrl, suggestedName),
+  revealPath: (targetPath: string): Promise<void> =>
+    ipcRenderer.invoke('media:revealPath', targetPath)
+}
+
+const playlistsAPI = {
+  list: (): Promise<PlaylistSummary[]> => ipcRenderer.invoke('playlists:list'),
+  get: (id: number): Promise<PlaylistSummary | undefined> =>
+    ipcRenderer.invoke('playlists:get', id),
+  create: (name: string, description?: string): Promise<PlaylistSummary> =>
+    ipcRenderer.invoke('playlists:create', name, description),
+  update: (
+    id: number,
+    patch: { name?: string; description?: string }
+  ): Promise<PlaylistSummary | undefined> => ipcRenderer.invoke('playlists:update', id, patch),
+  delete: (id: number): Promise<boolean> => ipcRenderer.invoke('playlists:delete', id),
+  getItems: (playlistId: number): Promise<PlaylistItemEntry[]> =>
+    ipcRenderer.invoke('playlists:getItems', playlistId),
+  addItems: (playlistId: number, items: PlaylistItemRef[]): Promise<number> =>
+    ipcRenderer.invoke('playlists:addItems', playlistId, items),
+  removeItems: (playlistId: number, entryIds: number[]): Promise<number> =>
+    ipcRenderer.invoke('playlists:removeItems', playlistId, entryIds),
+  reorder: (playlistId: number, orderedEntryIds: number[]): Promise<void> =>
+    ipcRenderer.invoke('playlists:reorder', playlistId, orderedEntryIds),
+  getForItem: (itemType: PlaylistItemType, itemId: number): Promise<number[]> =>
+    ipcRenderer.invoke('playlists:getForItem', itemType, itemId)
+}
+
+const bookmarksAPI = {
+  list: (itemType: MediaBookmarkItemType, itemId: number): Promise<MediaBookmark[]> =>
+    ipcRenderer.invoke('bookmarks:list', itemType, itemId),
+  add: (
+    itemType: MediaBookmarkItemType,
+    itemId: number,
+    timeSec: number,
+    label?: string
+  ): Promise<MediaBookmark> => ipcRenderer.invoke('bookmarks:add', itemType, itemId, timeSec, label),
+  delete: (id: number): Promise<boolean> => ipcRenderer.invoke('bookmarks:delete', id)
+}
+
+const searchAPI = {
+  global: (query: string, limitPerGroup?: number): Promise<GlobalSearchResult> =>
+    ipcRenderer.invoke('search:global', query, limitPerGroup)
 }
 
 const migrationAPI = {
@@ -592,6 +655,12 @@ const localVideosAPI = {
     ipcRenderer.invoke('localVideos:setRemark', id, remark),
   saveProgress: (id: number, seconds: number): Promise<void> =>
     ipcRenderer.invoke('localVideos:saveProgress', id, seconds),
+  recordPlay: (id: number): Promise<{ play_count: number; last_played_at: number }> =>
+    ipcRenderer.invoke('localVideos:recordPlay', id),
+  batchRename: (items: LocalVideoBatchRenameItem[]): Promise<LocalVideoBatchRenameResult> =>
+    ipcRenderer.invoke('localVideos:batchRename', items),
+  archiveByRule: (options: LocalVideoArchiveOptions): Promise<LocalVideoArchiveResult> =>
+    ipcRenderer.invoke('localVideos:archiveByRule', options),
   setCoverAtTime: (id: number, seconds: number): Promise<LocalVideoItem> =>
     ipcRenderer.invoke('localVideos:setCoverAtTime', id, seconds),
   openFolder: (id: number): Promise<void> => ipcRenderer.invoke('localVideos:openFolder', id),
@@ -649,7 +718,10 @@ const api = {
   storage: storageAPI,
   panel: panelAPI,
   pool: poolAPI,
-  localVideos: localVideosAPI
+  localVideos: localVideosAPI,
+  playlists: playlistsAPI,
+  bookmarks: bookmarksAPI,
+  search: searchAPI
 }
 
 if (process.contextIsolated) {

@@ -1,12 +1,19 @@
 import { app, BrowserWindow, ipcMain, shell } from 'electron'
+import { existsSync, mkdirSync, writeFileSync } from 'fs'
 import os from 'os'
+import { join } from 'path'
 import {
+  addMediaBookmark,
+  deleteMediaBookmark,
   getDatabase,
   getDashboardOverview,
   getDownloadTrend,
+  getSetting,
   getUserVideoDistribution,
   getTopTags,
-  getContentLevelDistribution
+  getContentLevelDistribution,
+  listMediaBookmarks,
+  runGlobalSearch
 } from '../database'
 import { blockCustomProtocols } from '../utils/block-protocols'
 import { getWebServerInfo } from '../services/web/server'
@@ -15,10 +22,13 @@ import {
   exportMetadataToDialog,
   getBackupConfig,
   importMetadataFromDialog,
+  openAutoBackupDirectory,
+  restoreDatabaseFromDialog,
   runRollingBackupNow,
   saveBackupConfig
 } from '../services/backup'
 import type { BackupConfig } from '../../shared/backup'
+import type { MediaBookmarkItemType } from '../../shared/bookmarks'
 
 export function registerSystemIpc(): void {
   // Database IPC handlers
@@ -121,9 +131,57 @@ export function registerSystemIpc(): void {
       saveBackupConfig(patch)
   )
   ipcMain.handle('system:backupDatabase', () => backupDatabaseToDialog())
+  ipcMain.handle('system:restoreDatabase', () => restoreDatabaseFromDialog())
+  ipcMain.handle('system:openAutoBackupDir', () => openAutoBackupDirectory())
   ipcMain.handle('system:runRollingBackupNow', () => runRollingBackupNow())
   ipcMain.handle('system:exportMetadata', () => exportMetadataToDialog())
   ipcMain.handle('system:importMetadata', () => importMetadataFromDialog())
+
+  // 播放器时间点书签
+  ipcMain.handle(
+    'bookmarks:list',
+    (_event, itemType: MediaBookmarkItemType, itemId: number) => listMediaBookmarks(itemType, itemId)
+  )
+  ipcMain.handle(
+    'bookmarks:add',
+    (_event, itemType: MediaBookmarkItemType, itemId: number, timeSec: number, label?: string) =>
+      addMediaBookmark(itemType, itemId, timeSec, label ?? '')
+  )
+  ipcMain.handle('bookmarks:delete', (_event, id: number) => deleteMediaBookmark(id))
+
+  // 播放器原画截图保存
+  ipcMain.handle(
+    'media:saveScreenshot',
+    (_event, dataUrl: string, suggestedName: string): { path: string; dir: string } => {
+      const match = /^data:image\/(png|jpeg|webp);base64,(.+)$/.exec(dataUrl || '')
+      if (!match) throw new Error('无效的截图数据')
+      const ext = match[1] === 'jpeg' ? 'jpg' : match[1]
+      const buf = Buffer.from(match[2], 'base64')
+      const customDir = (getSetting('screenshot_dir') || '').trim()
+      const dir = customDir || join(app.getPath('pictures'), 'dYm-Screenshots')
+      if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+      const safeName = (suggestedName || 'screenshot')
+        .replace(/[\\/:*?"<>|]/g, '_')
+        .replace(/[. ]+$/g, '')
+        .slice(0, 80)
+      const now = new Date()
+      const pad = (n: number): string => String(n).padStart(2, '0')
+      const ts = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
+      const dest = join(dir, `${safeName}_${ts}.${ext}`)
+      writeFileSync(dest, buf)
+      return { path: dest, dir }
+    }
+  )
+  ipcMain.handle('media:revealPath', (_event, targetPath: string) => {
+    if (targetPath && existsSync(targetPath)) {
+      shell.showItemInFolder(targetPath)
+    }
+  })
+
+  // 全局快捷搜索（Ctrl+K）
+  ipcMain.handle('search:global', (_event, query: string, limitPerGroup?: number) =>
+    runGlobalSearch(typeof query === 'string' ? query : '', limitPerGroup)
+  )
 
   // Dashboard
   ipcMain.handle('dashboard:getOverview', () => getDashboardOverview())

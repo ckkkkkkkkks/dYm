@@ -142,21 +142,23 @@ export default function TagWorkbenchPrototype(): React.JSX.Element {
         setPosts((current) => (append ? [...current, ...result.posts] : result.posts))
         setTotal(result.total)
         setPage(nextPage)
-        const pairs = await Promise.all(
-          result.posts.map(async (post) => {
-            try {
-              const path = await window.api.post.getCoverPath(post.sec_uid, post.folder_name)
-              return path ? ([post.id, path] as const) : null
-            } catch {
-              return null
+        const coverItems = result.posts
+          .filter((post) => post.folder_name)
+          .map((post) => ({
+            awemeId: String(post.id),
+            secUid: post.sec_uid,
+            folderName: post.folder_name
+          }))
+        if (coverItems.length > 0) {
+          const coverMap = await window.api.post.getCoverPaths(coverItems).catch(() => ({}))
+          setCovers((current) => {
+            const next = new Map(current)
+            for (const [idStr, path] of Object.entries(coverMap)) {
+              if (path) next.set(Number(idStr), path)
             }
+            return next
           })
-        )
-        setCovers((current) => {
-          const next = new Map(current)
-          pairs.forEach((pair) => pair && next.set(pair[0], pair[1]))
-          return next
-        })
+        }
       } catch (error) {
         toast.error(`加载视频失败：${(error as Error).message}`)
       } finally {
@@ -308,6 +310,22 @@ export default function TagWorkbenchPrototype(): React.JSX.Element {
           />
           <kbd className="absolute right-2 top-2 text-[10px] text-[#A1A1A6]">⌘F</kbd>
         </div>
+        <button
+          type="button"
+          onClick={() => {
+            const q = new URLSearchParams()
+            if (search.trim()) q.set('q', search.trim())
+            if (ratingFilter && ratingFilter !== 'all') q.set('rating', ratingFilter)
+            const firstTag = readList(params, 'tags')[0]
+            if (firstTag) q.set('tag', firstTag)
+            const qs = q.toString()
+            navigate(qs ? `/local?${qs}` : '/local')
+          }}
+          className="flex h-7 shrink-0 items-center gap-1 rounded-md border border-[#E5E5E7] bg-[#F5F5F7] px-2 text-[11px] font-medium text-[#1D1D1F] hover:border-[#0A84FF]/40 hover:bg-[#E8F0FE] hover:text-[#0A84FF]"
+          title="带着当前搜索词、评级和标签直接去本地视频库检索"
+        >
+          在本地库查同条件 →
+        </button>
         <span className="ml-auto text-[10px] text-[#8E8E93]">排序</span>
         <div className="flex rounded-md bg-[#F2F2F4] p-0.5">
           {sortOptions.map((item) => (
@@ -1036,8 +1054,17 @@ export default function TagWorkbenchPrototype(): React.JSX.Element {
       {detailPost && (
         <MediaViewer
           post={detailPost}
+          allPosts={posts}
+          totalCount={total}
           open={viewerOpen}
           onOpenChange={setViewerOpen}
+          onSelectPost={(nextPost) => setDetailId(nextPost.id)}
+          hasMore={posts.length < total}
+          onLoadMore={() => {
+            if (!loading && posts.length < total) {
+              void loadPosts(page + 1, true)
+            }
+          }}
           onPostRated={(postId, rating) => {
             setPosts((current) =>
               current.map((item) => (item.id === postId ? { ...item, rating } : item))

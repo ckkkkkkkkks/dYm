@@ -92,6 +92,8 @@ export function initDatabase(): void {
   // 创作者同步起始发布时间（Unix 秒）：0=跟随全局，-1=强制同步全部历史，>0=仅同步此时间及之后
   ensureColumn(database, 'users', 'sync_after_time', 'INTEGER DEFAULT 0')
   database.exec(`CREATE INDEX IF NOT EXISTS idx_users_rating ON users(rating)`)
+  database.exec(`CREATE INDEX IF NOT EXISTS idx_users_show_in_home ON users(show_in_home)`)
+  database.exec(`CREATE INDEX IF NOT EXISTS idx_users_downloaded_count ON users(downloaded_count DESC)`)
 
   // 任务-用户关联表
   database.exec(`
@@ -151,6 +153,7 @@ export function initDatabase(): void {
 
   // posts 表索引
   database.exec(`CREATE INDEX IF NOT EXISTS idx_posts_rating ON posts(rating)`)
+  database.exec(`CREATE INDEX IF NOT EXISTS idx_posts_aweme_type ON posts(aweme_type)`)
   database.exec(`CREATE INDEX IF NOT EXISTS idx_posts_user_id ON posts(user_id)`)
   database.exec(`CREATE INDEX IF NOT EXISTS idx_posts_sec_uid ON posts(sec_uid)`)
   database.exec(`CREATE INDEX IF NOT EXISTS idx_posts_create_time ON posts(create_time DESC)`)
@@ -260,8 +263,58 @@ export function initDatabase(): void {
   ensureColumn(database, 'local_videos', 'video_codec', "TEXT DEFAULT ''")
   ensureColumn(database, 'local_videos', 'audio_codec', "TEXT DEFAULT ''")
   ensureColumn(database, 'local_videos', 'pix_fmt', "TEXT DEFAULT ''")
+  ensureColumn(database, 'local_videos', 'play_count', 'INTEGER DEFAULT 0')
+  ensureColumn(database, 'local_videos', 'last_played_at', 'INTEGER DEFAULT 0')
   database.exec(
     `CREATE INDEX IF NOT EXISTS idx_local_videos_size_hash ON local_videos(file_size, file_hash)`
+  )
+  database.exec(`CREATE INDEX IF NOT EXISTS idx_local_videos_folder ON local_videos(folder)`)
+  database.exec(`CREATE INDEX IF NOT EXISTS idx_local_videos_created_at ON local_videos(created_at DESC)`)
+  database.exec(`CREATE INDEX IF NOT EXISTS idx_local_videos_file_size ON local_videos(file_size DESC)`)
+  database.exec(`CREATE INDEX IF NOT EXISTS idx_local_videos_analysis_status ON local_videos(analysis_status)`)
+
+  // 跨库虚拟播单表（不挪动磁盘文件，支持同时收录抖音作品与本地视频）
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS playlists (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      created_at INTEGER DEFAULT (strftime('%s', 'now')),
+      updated_at INTEGER DEFAULT (strftime('%s', 'now'))
+    )
+  `)
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS playlist_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      playlist_id INTEGER NOT NULL,
+      item_type TEXT NOT NULL,
+      item_id INTEGER NOT NULL,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      added_at INTEGER DEFAULT (strftime('%s', 'now')),
+      FOREIGN KEY (playlist_id) REFERENCES playlists(id) ON DELETE CASCADE,
+      UNIQUE(playlist_id, item_type, item_id)
+    )
+  `)
+  database.exec(
+    `CREATE INDEX IF NOT EXISTS idx_playlist_items_playlist ON playlist_items(playlist_id, sort_order)`
+  )
+  database.exec(
+    `CREATE INDEX IF NOT EXISTS idx_playlist_items_ref ON playlist_items(item_type, item_id)`
+  )
+
+  // 播放器时间点书签（同时支持抖音视频与本地视频）
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS media_bookmarks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      item_type TEXT NOT NULL,
+      item_id INTEGER NOT NULL,
+      time_sec REAL NOT NULL DEFAULT 0,
+      label TEXT NOT NULL DEFAULT '',
+      created_at INTEGER DEFAULT (strftime('%s', 'now'))
+    )
+  `)
+  database.exec(
+    `CREATE INDEX IF NOT EXISTS idx_media_bookmarks_ref ON media_bookmarks(item_type, item_id, time_sec)`
   )
 
   const defaultSettings = [
@@ -311,7 +364,11 @@ export function initDatabase(): void {
     { key: 'use_video_frame_cover', value: 'false' },
     { key: 'video_cover_frame_seconds', value: '1' },
     // 创作者同步仅拉取本地最新已下载作品之后的新发布作品
-    { key: 'sync_only_after_latest', value: 'false' }
+    { key: 'sync_only_after_latest', value: 'false' },
+    // 局域网 Web 访问 PIN 密码（留空表示不启用密码保护）
+    { key: 'web_access_pin', value: '' },
+    // 播放器原画截图默认保存目录（留空则默认存入系统「图片/dYm-Screenshots」）
+    { key: 'screenshot_dir', value: '' }
   ]
 
   const insertStmt = database.prepare(`

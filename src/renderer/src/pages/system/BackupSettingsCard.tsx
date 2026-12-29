@@ -2,9 +2,11 @@ import { useEffect, useState } from 'react'
 import {
   Database,
   Download,
+  ExternalLink,
   FolderOpen,
   HardDriveDownload,
   Loader2,
+  RotateCcw,
   ShieldCheck,
   Upload
 } from 'lucide-react'
@@ -21,6 +23,7 @@ export function BackupSettingsCard(): React.JSX.Element {
   })
   const [loading, setLoading] = useState(true)
   const [backingUpDb, setBackingUpDb] = useState(false)
+  const [restoringDb, setRestoringDb] = useState(false)
   const [runningRolling, setRunningRolling] = useState(false)
   const [exportingMeta, setExportingMeta] = useState(false)
   const [importingMeta, setImportingMeta] = useState(false)
@@ -75,6 +78,37 @@ export function BackupSettingsCard(): React.JSX.Element {
       toast.error(`备份数据库失败：${(error as Error).message}`)
     } finally {
       setBackingUpDb(false)
+    }
+  }
+
+  const handleRestoreDatabase = async (): Promise<void> => {
+    if (restoringDb) return
+    const ok = window.confirm(
+      '即将选择 .db 备份文件还原整个数据库。\n\n还原前软件会自动把当前数据库热备到 pre-restore-backups 目录，还原完成后应用会自动重启。确定继续吗？'
+    )
+    if (!ok) return
+    setRestoringDb(true)
+    try {
+      const res = await window.api.system.restoreDatabase()
+      if (!res.canceled) {
+        toast.success('数据库还原成功，应用正在重启…', {
+          description: res.preRestoreBackupPath
+            ? `原库安全备份：${res.preRestoreBackupPath}`
+            : undefined
+        })
+      }
+    } catch (error) {
+      toast.error(`还原数据库失败：${(error as Error).message}`)
+    } finally {
+      setRestoringDb(false)
+    }
+  }
+
+  const handleOpenAutoBackupDir = async (): Promise<void> => {
+    try {
+      await window.api.system.openAutoBackupDir()
+    } catch (error) {
+      toast.error(`打开备份目录失败：${(error as Error).message}`)
     }
   }
 
@@ -153,19 +187,34 @@ export function BackupSettingsCard(): React.JSX.Element {
                 采用 SQLite 在线热备份，包含全部创作者、作品、评级、AI 分析、直播记录与本地视频库；重装系统后放回数据目录即可完整还原。
               </p>
             </div>
-            <button
-              type="button"
-              disabled={backingUpDb}
-              onClick={() => void handleBackupDatabase()}
-              className="flex h-9 shrink-0 items-center gap-2 rounded-lg bg-[#0A84FF] px-4 text-sm font-medium text-white hover:bg-[#0060D5] disabled:opacity-50"
-            >
-              {backingUpDb ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <HardDriveDownload className="h-4 w-4" />
-              )}
-              导出完整备份
-            </button>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                disabled={backingUpDb}
+                onClick={() => void handleBackupDatabase()}
+                className="flex h-9 shrink-0 items-center gap-2 rounded-lg bg-[#0A84FF] px-4 text-sm font-medium text-white hover:bg-[#0060D5] disabled:opacity-50"
+              >
+                {backingUpDb ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <HardDriveDownload className="h-4 w-4" />
+                )}
+                导出完整备份
+              </button>
+              <button
+                type="button"
+                disabled={restoringDb}
+                onClick={() => void handleRestoreDatabase()}
+                className="flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-[#E5E5E7] bg-white px-3.5 text-sm font-medium text-[#1D1D1F] hover:bg-[#F2F2F4] disabled:opacity-50"
+              >
+                {restoringDb ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <RotateCcw className="h-4 w-4" />
+                )}
+                还原 .db 备份
+              </button>
+            </div>
           </div>
 
           <div className="flex flex-col gap-3 py-4 md:flex-row md:items-center md:justify-between">
@@ -255,6 +304,17 @@ export function BackupSettingsCard(): React.JSX.Element {
                 <FolderOpen className="h-3.5 w-3.5" />
                 选择文件夹
               </button>
+              {config.dir && (
+                <button
+                  type="button"
+                  onClick={() => void handleOpenAutoBackupDir()}
+                  className="flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-[#E5E5E7] bg-white px-3 text-xs font-medium text-[#1D1D1F] hover:bg-[#F2F2F4]"
+                  title="在资源管理器中打开备份目录"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  打开目录
+                </button>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-3">

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import {
   ArrowDown,
   ArrowUp,
@@ -9,20 +10,25 @@ import {
   CircleAlert,
   Copy,
   ExternalLink,
+  Eye,
   FileVideo,
   Folder,
+  FolderArchive,
   FolderInput,
   FolderOpen,
   FolderPlus,
   HardDrive,
   LayoutGrid,
+  ListPlus,
   Loader2,
   Pencil,
+  PencilLine,
   Play,
   RefreshCw,
   ScanSearch,
   Search,
   Settings,
+  Shuffle,
   Sparkles,
   Square,
   StickyNote,
@@ -68,6 +74,10 @@ import {
 import { DiskHealthDialog } from './DiskHealthDialog'
 import { FormatScanDialog } from './FormatScanDialog'
 import { LocalVideoPlayerModal } from './LocalVideoPlayerModal'
+import { ArchiveByRuleDialog, BatchRenameDialog } from './LocalOrganizeDialogs'
+import { HoverVideoPreview } from '@/components/media/HoverVideoPreview'
+import { AddToPlaylistDialog } from '@/components/playlists/AddToPlaylistDialog'
+import type { PlaylistItemRef } from '@shared/playlists'
 import { ANALYSIS_STAGE_LABELS, type AnalysisStage } from '@shared/analysis'
 import {
   RATING_BADGE_CLASSES,
@@ -93,10 +103,14 @@ type VideoSortField =
   | 'title'
   | 'analysis_content_level'
   | 'rating'
+  | 'last_played_at'
+  | 'play_count'
+  | 'random'
 type VideoSortOrder = 'DESC' | 'ASC'
 type DurationFilter = 'all' | 'short' | 'medium' | 'long'
 type QualityFilter = 'all' | 'portrait' | 'landscape' | 'hd1080'
 type ExtFilter = 'all' | 'mp4' | 'mov' | 'mkv' | 'other'
+type WatchFilter = 'all' | 'unwatched' | 'watched' | 'in_progress'
 
 const PAGE_BATCH_SIZE = 80
 const RECENT_MOVE_DIRS_KEY = 'local_videos_recent_move_dirs'
@@ -107,8 +121,18 @@ const VIDEO_SORT_OPTIONS: { value: VideoSortField; label: string }[] = [
   { value: 'duration', label: '时长' },
   { value: 'title', label: '名称' },
   { value: 'analysis_content_level', label: 'AI 评分' },
-  { value: 'rating', label: '手动评级' }
+  { value: 'rating', label: '手动评级' },
+  { value: 'last_played_at', label: '最近观看' },
+  { value: 'play_count', label: '播放次数' },
+  { value: 'random', label: '随机漫游' }
 ]
+
+function deterministicHash(id: number, seed: number): number {
+  let x = (id ^ seed) >>> 0
+  x = Math.imul(x ^ (x >>> 16), 0x45d9f3b) >>> 0
+  x = Math.imul(x ^ (x >>> 16), 0x45d9f3b) >>> 0
+  return (x ^ (x >>> 16)) >>> 0
+}
 
 function fmtTime(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) return '00:00'
@@ -231,6 +255,7 @@ function formatProfileLabel(item: IncompatibleLocalVideoItem): string {
 }
 
 export default function LocalVideosPage(): React.JSX.Element {
+  const [searchParams, setSearchParams] = useSearchParams()
   const [videos, setVideos] = useState<LocalVideoItem[]>([])
   const [loading, setLoading] = useState(true)
   const [importing, setImporting] = useState(false)
@@ -239,13 +264,23 @@ export default function LocalVideosPage(): React.JSX.Element {
   const [dragOver, setDragOver] = useState(false)
 
   // 搜索与多维筛选
-  const [search, setSearch] = useState('')
-  const [ratingFilter, setRatingFilter] = useState<RatingFilter>('all')
+  const [search, setSearch] = useState(() => searchParams.get('q') || '')
+  const deferredSearch = useDeferredValue(search)
+  const [ratingFilter, setRatingFilter] = useState<RatingFilter>(() => {
+    const r = searchParams.get('rating')
+    if (r === 'S' || r === 'A' || r === 'B' || r === 'C' || r === 'D' || r === 'unrated') return r
+    return 'all'
+  })
   const [analysisFilter, setAnalysisFilter] = useState<AnalysisFilter>('all')
   const [durationFilter, setDurationFilter] = useState<DurationFilter>('all')
   const [qualityFilter, setQualityFilter] = useState<QualityFilter>('all')
   const [extFilter, setExtFilter] = useState<ExtFilter>('all')
-  const [selectedTag, setSelectedTag] = useState('')
+  const [watchFilter, setWatchFilter] = useState<WatchFilter>('all')
+  const [selectedTag, setSelectedTag] = useState(() => searchParams.get('tag') || '')
+  const [randomSeed, setRandomSeed] = useState<number>(() => Math.floor(Math.random() * 1e9))
+  const [hoverPreviewEnabled, setHoverPreviewEnabled] = useState<boolean>(
+    () => localStorage.getItem('hover_preview_enabled') !== '0'
+  )
 
   // 视频排序 & 文件夹排序
   const [videoSortField, setVideoSortField] = useState<VideoSortField>(() => {
@@ -325,6 +360,26 @@ export default function LocalVideosPage(): React.JSX.Element {
 
   const [batchTagOpen, setBatchTagOpen] = useState(false)
   const [batchTagBusy, setBatchTagBusy] = useState(false)
+  const [batchRenameOpen, setBatchRenameOpen] = useState(false)
+  const [archiveOpen, setArchiveOpen] = useState(false)
+  const [playlistTargets, setPlaylistTargets] = useState<{
+    items: PlaylistItemRef[]
+    title?: string
+  } | null>(null)
+
+  // 响应 URL 参数跳转（如 Ctrl+K 全局搜索直接定位并打开指定本地视频）
+  useEffect(() => {
+    const openIdStr = searchParams.get('openId')
+    if (openIdStr) {
+      const parsed = Number(openIdStr)
+      if (Number.isFinite(parsed) && parsed > 0) {
+        setActiveVideoId(parsed)
+      }
+      const next = new URLSearchParams(searchParams)
+      next.delete('openId')
+      setSearchParams(next, { replace: true })
+    }
+  }, [searchParams, setSearchParams])
 
   const mainScrollRef = useRef<HTMLElement>(null)
   const justDraggedRef = useRef(false)
@@ -461,12 +516,13 @@ export default function LocalVideosPage(): React.JSX.Element {
   }, [loadVideos, flushMetaPatches])
 
   const hasActiveFilter = Boolean(
-    search.trim() ||
+    deferredSearch.trim() ||
       ratingFilter !== 'all' ||
       analysisFilter !== 'all' ||
       durationFilter !== 'all' ||
       qualityFilter !== 'all' ||
       extFilter !== 'all' ||
+      watchFilter !== 'all' ||
       selectedTag
   )
 
@@ -477,6 +533,7 @@ export default function LocalVideosPage(): React.JSX.Element {
     setDurationFilter('all')
     setQualityFilter('all')
     setExtFilter('all')
+    setWatchFilter('all')
     setSelectedTag('')
   }
 
@@ -526,7 +583,11 @@ export default function LocalVideosPage(): React.JSX.Element {
         }
       }
 
-      const q = search.trim().toLowerCase()
+      if (watchFilter === 'unwatched' && (v.play_count ?? 0) > 0) return false
+      if (watchFilter === 'watched' && (v.play_count ?? 0) === 0) return false
+      if (watchFilter === 'in_progress' && !(v.last_position > 3 && v.duration >= 60)) return false
+
+      const q = deferredSearch.trim().toLowerCase()
       if (q) {
         const haystack = [
           v.title,
@@ -544,12 +605,26 @@ export default function LocalVideosPage(): React.JSX.Element {
       }
       return true
     },
-    [search, ratingFilter, analysisFilter, durationFilter, qualityFilter, extFilter, selectedTag]
+    [
+      deferredSearch,
+      ratingFilter,
+      analysisFilter,
+      durationFilter,
+      qualityFilter,
+      extFilter,
+      watchFilter,
+      selectedTag
+    ]
   )
 
   const sortVideosList = useCallback(
     (list: LocalVideoItem[]): LocalVideoItem[] => {
       if (list.length <= 1) return list
+      if (videoSortField === 'random') {
+        return [...list].sort(
+          (a, b) => deterministicHash(a.id, randomSeed) - deterministicHash(b.id, randomSeed)
+        )
+      }
       const dir = videoSortOrder === 'ASC' ? 1 : -1
       return [...list].sort((a, b) => {
         let diff = 0
@@ -573,11 +648,18 @@ export default function LocalVideosPage(): React.JSX.Element {
           const br = ratingRank(b.rating)
           if ((ar === 0) !== (br === 0)) return ar === 0 ? 1 : -1
           diff = (ar - br) * dir
+        } else if (videoSortField === 'last_played_at') {
+          const ap = a.last_played_at || 0
+          const bp = b.last_played_at || 0
+          if ((ap === 0) !== (bp === 0)) return ap === 0 ? 1 : -1
+          diff = (ap - bp) * dir
+        } else if (videoSortField === 'play_count') {
+          diff = ((a.play_count || 0) - (b.play_count || 0)) * dir
         }
         return diff !== 0 ? diff : b.id - a.id
       })
     },
-    [videoSortField, videoSortOrder]
+    [videoSortField, videoSortOrder, randomSeed]
   )
 
   const handleChangeVideoSortField = (field: VideoSortField): void => {
@@ -700,7 +782,10 @@ export default function LocalVideosPage(): React.JSX.Element {
 
   // 是否以「文件夹收纳卡片」形态渲染（有筛选/搜索或切到平铺视图时直接平铺匹配视频）
   const showFolderCards =
-    folderViewMode === 'folders' && !hasActiveFilter && currentSubFolders.length > 0
+    folderViewMode === 'folders' &&
+    !hasActiveFilter &&
+    videoSortField !== 'random' &&
+    currentSubFolders.length > 0
 
   // 当前界面可见的视频列表（用于播放器 ←/→ 切换、全选当前、Shift 区间连选）
   const filteredVideos = showFolderCards ? currentDirectVideos : scopedVideos
@@ -713,15 +798,17 @@ export default function LocalVideosPage(): React.JSX.Element {
     }
   }, [
     selectedFolder,
-    search,
+    deferredSearch,
     ratingFilter,
     analysisFilter,
     durationFilter,
     qualityFilter,
     extFilter,
+    watchFilter,
     selectedTag,
     videoSortField,
     videoSortOrder,
+    randomSeed,
     folderViewMode
   ])
 
@@ -1564,6 +1651,7 @@ export default function LocalVideosPage(): React.JSX.Element {
             video={video}
             isSelected={selectedIds.has(video.id)}
             multiSelectMode={selectedIds.size > 0}
+            hoverPreviewEnabled={hoverPreviewEnabled}
             stageText={stageMap[video.id]}
             convertPercent={convertMap[video.id]?.percent}
             onClick={handleCardClick}
@@ -1571,6 +1659,12 @@ export default function LocalVideosPage(): React.JSX.Element {
             onRate={(id, rating) => void handleRateSingle(id, rating)}
             onAnalyze={(id) => void handleAnalyzeIds([id])}
             onConvert={(id) => openConvertDialog([id])}
+            onAddToPlaylist={(v) =>
+              setPlaylistTargets({
+                items: [{ itemType: 'local', itemId: v.id }],
+                title: v.title
+              })
+            }
             onRename={openRenameVideoDialog}
             onMove={(id) => void openMoveDialog([id])}
             onOpenFolder={(id) =>
@@ -1737,6 +1831,17 @@ export default function LocalVideosPage(): React.JSX.Element {
             >
               <ScanSearch size={13} />
               格式检测
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={videos.length === 0}
+              onClick={() => setArchiveOpen(true)}
+              className="h-8 gap-1.5 border-[var(--border)] text-xs"
+              title="按评级 / 标签一键复制到移动硬盘或归档整理目录"
+            >
+              <FolderArchive size={13} />
+              归档整理
             </Button>
             {analyzingCount > 0 ? (
               <Button
@@ -1920,16 +2025,67 @@ export default function LocalVideosPage(): React.JSX.Element {
                   </option>
                 ))}
               </select>
-              <button
-                type="button"
-                onClick={handleToggleVideoSortOrder}
-                className="flex h-7 items-center gap-1 rounded-[6px] border border-[var(--border)] bg-white px-2 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--surface-muted)] hover:text-[var(--text-primary)]"
-                title={videoSortOrder === 'DESC' ? '当前降序，点击切换升序' : '当前升序，点击切换降序'}
-              >
-                {videoSortOrder === 'DESC' ? <ArrowDown size={12} /> : <ArrowUp size={12} />}
-                {videoSortOrder === 'DESC' ? '降序' : '升序'}
-              </button>
+              {videoSortField === 'random' ? (
+                <button
+                  type="button"
+                  onClick={() => setRandomSeed(Math.floor(Math.random() * 1e9))}
+                  className="flex h-7 items-center gap-1 rounded-[6px] border border-[#0A84FF]/40 bg-[#E8F0FE] px-2 text-[11px] font-medium text-[#0A84FF] hover:bg-[#D2E3FC]"
+                  title="重新洗牌换一批随机顺序"
+                >
+                  <Shuffle size={12} />
+                  换一批
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleToggleVideoSortOrder}
+                  className="flex h-7 items-center gap-1 rounded-[6px] border border-[var(--border)] bg-white px-2 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--surface-muted)] hover:text-[var(--text-primary)]"
+                  title={videoSortOrder === 'DESC' ? '当前降序，点击切换升序' : '当前升序，点击切换降序'}
+                >
+                  {videoSortOrder === 'DESC' ? <ArrowDown size={12} /> : <ArrowUp size={12} />}
+                  {videoSortOrder === 'DESC' ? '降序' : '升序'}
+                </button>
+              )}
             </div>
+
+            <span className="h-4 w-px bg-[var(--border)]" />
+
+            {/* 观看状态 */}
+            <select
+              value={watchFilter}
+              onChange={(e) => setWatchFilter(e.target.value as WatchFilter)}
+              className={`h-7 rounded-[6px] border px-2 text-xs focus:outline-none ${
+                watchFilter !== 'all'
+                  ? 'border-[#0A84FF]/40 bg-[#E8F0FE] font-medium text-[#0A84FF]'
+                  : 'border-[var(--border)] bg-white text-[var(--text-secondary)]'
+              }`}
+              aria-label="按观看记录筛选"
+            >
+              <option value="all">全部观看状态</option>
+              <option value="unwatched">从未看过</option>
+              <option value="watched">已看过</option>
+              <option value="in_progress">未看完（有续播）</option>
+            </select>
+
+            <button
+              type="button"
+              onClick={() => {
+                setHoverPreviewEnabled((prev) => {
+                  const next = !prev
+                  localStorage.setItem('hover_preview_enabled', next ? '1' : '0')
+                  return next
+                })
+              }}
+              className={`flex h-7 items-center gap-1 rounded-[6px] border px-2 text-[11px] transition-colors ${
+                hoverPreviewEnabled
+                  ? 'border-[#0A84FF]/40 bg-[#E8F0FE] font-medium text-[#0A84FF]'
+                  : 'border-[var(--border)] bg-white text-[var(--text-secondary)] hover:bg-[var(--surface-muted)]'
+              }`}
+              title="鼠标悬停视频卡片 0.5 秒自动静音预览，横向移动可快速扫帧"
+            >
+              <Eye size={12} />
+              悬停预览
+            </button>
 
             <span className="h-4 w-px bg-[var(--border)]" />
 
@@ -2339,6 +2495,37 @@ export default function LocalVideosPage(): React.JSX.Element {
             <Button
               variant="outline"
               size="sm"
+              onClick={() =>
+                setPlaylistTargets({
+                  items: Array.from(selectedIds).map((id) => ({ itemType: 'local', itemId: id }))
+                })
+              }
+              className="h-7 gap-1 border-[var(--border)] bg-white px-2.5 text-xs text-[var(--text-primary)] hover:bg-[var(--surface-muted)]"
+            >
+              <ListPlus size={12} />
+              加入播单
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setBatchRenameOpen(true)}
+              className="h-7 gap-1 border-[var(--border)] bg-white px-2.5 text-xs text-[var(--text-primary)] hover:bg-[var(--surface-muted)]"
+            >
+              <PencilLine size={12} />
+              批量重命名
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setArchiveOpen(true)}
+              className="h-7 gap-1 border-[var(--border)] bg-white px-2.5 text-xs text-[var(--text-primary)] hover:bg-[var(--surface-muted)]"
+            >
+              <FolderArchive size={12} />
+              归档导出
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
               onClick={() => openConvertDialog(Array.from(selectedIds))}
               className="h-7 gap-1 border-[var(--border)] bg-white px-2.5 text-xs text-[var(--text-primary)] hover:bg-[var(--surface-muted)]"
             >
@@ -2400,8 +2587,45 @@ export default function LocalVideosPage(): React.JSX.Element {
           onMove={() => openMoveDialog([activeVideo.id])}
           onRename={(newTitle) => handleRenameVideoDirect(activeVideo.id, newTitle)}
           onRequestRemove={() => openRemoveDialog([activeVideo.id])}
+          onPlayed={(id, stats) =>
+            setVideos((prev) =>
+              prev.map((v) =>
+                v.id === id
+                  ? { ...v, play_count: stats.play_count, last_played_at: stats.last_played_at }
+                  : v
+              )
+            )
+          }
         />
       )}
+
+      {/* 批量重命名弹窗 */}
+      <BatchRenameDialog
+        open={batchRenameOpen}
+        onOpenChange={setBatchRenameOpen}
+        targets={videos.filter((v) => selectedIds.has(v.id))}
+        onCompleted={() => loadVideos(true)}
+      />
+
+      {/* 按评级/标签一键归档整理弹窗 */}
+      <ArchiveByRuleDialog
+        open={archiveOpen}
+        onOpenChange={setArchiveOpen}
+        selectedVideos={videos.filter((v) => selectedIds.has(v.id))}
+        filteredVideos={filteredVideos}
+        allVideos={videos}
+        onCompleted={() => loadVideos(true)}
+      />
+
+      {/* 加入跨库播单弹窗 */}
+      <AddToPlaylistDialog
+        open={Boolean(playlistTargets)}
+        onOpenChange={(open) => {
+          if (!open) setPlaylistTargets(null)
+        }}
+        items={playlistTargets?.items ?? []}
+        title={playlistTargets?.title}
+      />
 
       {/* 重复视频检测与清理弹窗 */}
       <DuplicatesDialog
@@ -2873,6 +3097,7 @@ function LocalVideoCard({
   video,
   isSelected,
   multiSelectMode,
+  hoverPreviewEnabled,
   stageText,
   convertPercent,
   onClick,
@@ -2880,6 +3105,7 @@ function LocalVideoCard({
   onRate,
   onAnalyze,
   onConvert,
+  onAddToPlaylist,
   onRename,
   onMove,
   onOpenFolder,
@@ -2889,6 +3115,7 @@ function LocalVideoCard({
   video: LocalVideoItem
   isSelected: boolean
   multiSelectMode: boolean
+  hoverPreviewEnabled: boolean
   stageText?: string
   convertPercent?: number
   onClick: (video: LocalVideoItem, event: React.MouseEvent) => void
@@ -2896,6 +3123,7 @@ function LocalVideoCard({
   onRate: (id: number, rating: ManualRating) => void
   onAnalyze: (id: number) => void
   onConvert: (id: number) => void
+  onAddToPlaylist: (video: LocalVideoItem) => void
   onRename: (video: LocalVideoItem) => void
   onMove: (id: number) => void
   onOpenFolder: (id: number) => void
@@ -2946,7 +3174,12 @@ function LocalVideoCard({
               : 'border-[var(--border)] hover:border-[#0A84FF]/40 hover:shadow-sm'
           }`}
         >
-          <div className="relative aspect-video overflow-hidden rounded-lg bg-[#1D1D1F]">
+          <HoverVideoPreview
+            src={!video.file_missing ? toMediaSrc(video.file_url_path) : null}
+            poster={coverSrc || undefined}
+            enabled={hoverPreviewEnabled && !video.file_missing && !multiSelectMode}
+            className="relative aspect-video overflow-hidden rounded-lg bg-[#1D1D1F]"
+          >
             {coverSrc ? (
               <img
                 src={coverSrc}
@@ -2960,55 +3193,55 @@ function LocalVideoCard({
                 <Video size={28} />
               </div>
             )}
-            <div className="absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/65 to-transparent" />
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 z-[4] h-12 bg-gradient-to-t from-black/65 to-transparent" />
             {video.duration > 0 && (
-              <span className="absolute bottom-1.5 right-1.5 rounded bg-black/55 px-1.5 py-0.5 font-mono text-[10px] font-medium text-white">
+              <span className="pointer-events-none absolute bottom-1.5 right-1.5 z-[5] rounded bg-black/55 px-1.5 py-0.5 font-mono text-[10px] font-medium text-white">
                 {fmtTime(video.duration)}
               </span>
             )}
             {video.last_position > 3 && video.duration >= 60 && (
               <span
-                className="absolute bottom-1.5 left-1.5 rounded bg-black/60 px-1.5 py-0.5 font-mono text-[10px] text-white/90"
+                className="pointer-events-none absolute bottom-1.5 left-1.5 z-[5] rounded bg-black/60 px-1.5 py-0.5 font-mono text-[10px] text-white/90"
                 title={`上次看到 ${fmtTime(video.last_position)}`}
               >
                 续播 {fmtTime(video.last_position)}
               </span>
             )}
             {video.file_missing ? (
-              <span className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-[#FF9500]/95 px-1.5 py-0.5 text-[10px] font-medium text-white">
+              <span className="pointer-events-none absolute left-1.5 top-1.5 z-[5] flex items-center gap-1 rounded-md bg-[#FF9500]/95 px-1.5 py-0.5 text-[10px] font-medium text-white">
                 <CircleAlert size={10} />
                 文件已丢失
               </span>
             ) : convertPercent !== undefined ? (
-              <span className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-[#FF9500]/95 px-1.5 py-0.5 text-[10px] font-medium text-white">
+              <span className="pointer-events-none absolute left-1.5 top-1.5 z-[5] flex items-center gap-1 rounded-md bg-[#FF9500]/95 px-1.5 py-0.5 text-[10px] font-medium text-white">
                 <Loader2 size={10} className="animate-spin" />
                 转码 {convertPercent}%
               </span>
             ) : isAnalyzing ? (
-              <span className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-[#0A84FF]/90 px-1.5 py-0.5 text-[10px] font-medium text-white">
+              <span className="pointer-events-none absolute left-1.5 top-1.5 z-[5] flex items-center gap-1 rounded-md bg-[#0A84FF]/90 px-1.5 py-0.5 text-[10px] font-medium text-white">
                 <Loader2 size={10} className="animate-spin" />
                 {stageText || '分析中'}
               </span>
             ) : video.analysis_status === 'failed' ? (
-              <span className="absolute left-1.5 top-1.5 flex items-center gap-1 rounded-md bg-[#FF3B30]/90 px-1.5 py-0.5 text-[10px] font-medium text-white">
+              <span className="pointer-events-none absolute left-1.5 top-1.5 z-[5] flex items-center gap-1 rounded-md bg-[#FF3B30]/90 px-1.5 py-0.5 text-[10px] font-medium text-white">
                 <CircleAlert size={10} />
                 分析失败
               </span>
             ) : null}
             {isSelected ? (
-              <span className="absolute right-1.5 top-1.5 grid h-5 w-5 place-items-center rounded-full bg-[#0A84FF] text-white shadow">
+              <span className="pointer-events-none absolute right-1.5 top-1.5 z-[5] grid h-5 w-5 place-items-center rounded-full bg-[#0A84FF] text-white shadow">
                 <Check size={12} strokeWidth={2.5} />
               </span>
             ) : multiSelectMode ? (
-              <span className="absolute right-1.5 top-1.5 h-5 w-5 rounded-full border-2 border-white/85 bg-black/25" />
-            ) : (
-              <span className="absolute inset-0 grid place-items-center bg-black/0 text-white opacity-0 transition group-hover:bg-black/25 group-hover:opacity-100">
+              <span className="pointer-events-none absolute right-1.5 top-1.5 z-[5] h-5 w-5 rounded-full border-2 border-white/85 bg-black/25" />
+            ) : !hoverPreviewEnabled ? (
+              <span className="pointer-events-none absolute inset-0 z-[5] grid place-items-center bg-black/0 text-white opacity-0 transition group-hover:bg-black/25 group-hover:opacity-100">
                 <span className="grid h-10 w-10 place-items-center rounded-full bg-white/90 text-[#1D1D1F]">
                   <Play size={18} className="ml-0.5" />
                 </span>
               </span>
-            )}
-          </div>
+            ) : null}
+          </HoverVideoPreview>
 
           <div className="flex min-w-0 flex-col gap-1 px-0.5">
             <div className="flex items-center gap-1">
@@ -3083,6 +3316,13 @@ function LocalVideoCard({
         >
           <RefreshCw size={13} className="mr-2" />
           转为通用 MP4…
+        </ContextMenuItem>
+        <ContextMenuItem
+          onClick={() => onAddToPlaylist(video)}
+          className="h-7 rounded-[6px] px-2 text-xs text-[var(--text-primary)] focus:bg-[var(--surface-muted)]"
+        >
+          <ListPlus size={13} className="mr-2" />
+          加入跨库播单…
         </ContextMenuItem>
         <ContextMenuItem
           onClick={() => onAnalyze(video.id)}

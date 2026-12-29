@@ -1,4 +1,5 @@
 import { app } from 'electron'
+import { createHash, randomBytes, timingSafeEqual } from 'crypto'
 import { createReadStream, existsSync, statSync } from 'fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'http'
 import os from 'os'
@@ -6,20 +7,29 @@ import { extname, join, normalize, resolve } from 'path'
 import {
   getAllPosts,
   getAllTags,
+  getLocalVideoRowById,
   getSetting,
   getUserBySecUid,
+  listLocalVideoSummaryRows,
+  setLocalVideoRating,
+  setPostRating,
   updateUserSettings,
+  type DbLocalVideoSummaryRow,
   type DbPost,
   type DbUser,
   type PostFilters,
+  type PostSortConfig,
   type UpdateUserSettingsInput
 } from '../../database'
+import { normalizeRating, type RatingFilter } from '../../../shared/rating'
 import { findMediaFiles, fromUrlPath, getDownloadPath, isPathInDownloadRoot } from '../media'
 import { isUserSyncing, startUserSync } from '../download/syncer'
 
 const DEFAULT_WEB_SERVER_PORT = 38595
 const DEFAULT_PAGE_SIZE = 12
 const MAX_PAGE_SIZE = 24
+const AUTH_COOKIE_NAME = 'dym_web_auth'
+const AUTH_SALT = randomBytes(16).toString('hex')
 
 export interface WebServerInfo {
   started: boolean
@@ -159,6 +169,96 @@ function buildMediaUrl(filePath?: string | null): string | null {
   return `/media?path=${encodeURIComponent(createMediaToken(filePath))}`
 }
 
+function getConfiguredPin(): string {
+  return (getSetting('web_access_pin') || '').trim()
+}
+
+function computePinToken(pin: string): string {
+  return createHash('sha256').update(`${AUTH_SALT}:${pin}`).digest('hex')
+}
+
+function safeTokenEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a)
+  const bufB = Buffer.from(b)
+  if (bufA.length !== bufB.length) return false
+  return timingSafeEqual(bufA, bufB)
+}
+
+function readCookie(request: IncomingMessage, name: string): string {
+  const raw = request.headers.cookie || ''
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=')
+    if (idx <= 0) continue
+    if (part.slice(0, idx).trim() === name) {
+      return decodeURIComponent(part.slice(idx + 1).trim())
+    }
+  }
+  return ''
+}
+
+function isRequestAuthenticated(request: IncomingMessage, url: URL): boolean {
+  const pin = getConfiguredPin()
+  if (!pin) return true
+  const expected = computePinToken(pin)
+  const cookieToken = readCookie(request, AUTH_COOKIE_NAME)
+  if (cookieToken && safeTokenEqual(cookieToken, expected)) return true
+  const queryToken = url.searchParams.get('token') || ''
+  if (queryToken && safeTokenEqual(queryToken, expected)) return true
+  const headerPin = String(request.headers['x-dym-pin'] || '').trim()
+  if (headerPin && safeTokenEqual(headerPin, pin)) return true
+  return false
+}
+
+function deterministicLocalHash(id: number, seed: number): number {
+  let x = (id ^ seed) >>> 0
+  x = Math.imul(x ^ (x >>> 16), 0x45d9f3b) >>> 0
+  x = Math.imul(x ^ (x >>> 16), 0x45d9f3b) >>> 0
+  return (x ^ (x >>> 16)) >>> 0
+}
+
+function folderBaseName(folder: string): string {
+  if (!folder) return '本地文件'
+  const parts = folder.replace(/[\\/]+$/, '').split(/[\\/]/)
+  return parts[parts.length - 1] || folder
+}
+
+function buildWebLocalVideo(row: DbLocalVideoSummaryRow) {
+  const tags = Array.from(new Set([...parseTags(row.manual_tags), ...parseTags(row.analysis_tags)]))
+  return {
+    id: row.id,
+    source: 'local',
+    awemeId: `local-${row.id}`,
+    author: {
+      nickname: folderBaseName(row.folder),
+      secUid: ''
+    },
+    folder: row.folder,
+    caption: row.title,
+    desc: row.remark || row.title,
+    createTime: row.created_at ? new Date(row.created_at * 1000).toISOString() : '',
+    awemeType: 0,
+    isImagePost: false,
+    duration: row.duration || 0,
+    rating: row.rating || '',
+    authorRating: '',
+    coverUrl: row.cover_path ? `/local-cover?id=${row.id}` : null,
+    media: {
+      type: 'video',
+      videoUrl: `/local-media?id=${row.id}`,
+      imageUrls: [],
+      imageVideoUrls: [],
+      musicUrl: null
+    },
+    analysis: {
+      tags,
+      category: row.analysis_category,
+      summary: row.analysis_summary,
+      scene: row.analysis_scene,
+      contentLevel: row.analysis_content_level
+    }
+  }
+}
+
 function buildWebPost(post: DbPost) {
   const media = post.folder_name
     ? findMediaFiles(post.sec_uid, post.folder_name, post.aweme_type)
@@ -178,6 +278,9 @@ function buildWebPost(post: DbPost) {
     createTime: post.create_time,
     awemeType: post.aweme_type,
     isImagePost: post.aweme_type === 68,
+    rating: post.rating || '',
+    authorRating: post.author_rating || '',
+    source: 'douyin',
     coverUrl: buildMediaUrl(coverPath),
     media: media
       ? {
@@ -203,6 +306,19 @@ function buildFeedFilters(url: URL): PostFilters {
   const analyzedOnly = parseBoolean(url.searchParams.get('analyzedOnly'))
   const minContentLevel = url.searchParams.get('minContentLevel')
   const maxContentLevel = url.searchParams.get('maxContentLevel')
+  const rawRating = (url.searchParams.get('rating') || '').trim()
+  const rating: RatingFilter | undefined =
+    rawRating === 'S' ||
+    rawRating === 'A' ||
+    rawRating === 'B' ||
+    rawRating === 'C' ||
+    rawRating === 'D' ||
+    rawRating === 'unrated'
+      ? rawRating
+      : undefined
+  const rawMediaType = url.searchParams.get('mediaType')
+  const mediaType =
+    rawMediaType === 'video' || rawMediaType === 'images' ? rawMediaType : undefined
 
   return {
     secUid: url.searchParams.get('secUid') || undefined,
@@ -213,6 +329,8 @@ function buildFeedFilters(url: URL): PostFilters {
     maxContentLevel: maxContentLevel
       ? parseInteger(maxContentLevel, 10, { min: 0, max: 10 })
       : undefined,
+    rating,
+    mediaType,
     analyzedOnly,
     keyword: url.searchParams.get('keyword') || undefined
   }
@@ -520,7 +638,7 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
 
   if (method === 'OPTIONS') {
     response.writeHead(204, {
-      'Access-Control-Allow-Headers': 'Content-Type',
+      'Access-Control-Allow-Headers': 'Content-Type, X-Dym-Pin',
       'Access-Control-Allow-Methods': 'GET,HEAD,OPTIONS,POST',
       'Access-Control-Allow-Origin': '*'
     })
@@ -531,6 +649,69 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
   const url = new URL(request.url ?? '/', `http://${request.headers.host ?? '127.0.0.1'}`)
   const pathname = decodeURIComponent(url.pathname)
 
+  // 局域网访问密码校验端点（免鉴权）
+  if (pathname === '/api/auth/status' && method === 'GET') {
+    const required = Boolean(getConfiguredPin())
+    respondJson(response, 200, {
+      required,
+      authenticated: !required || isRequestAuthenticated(request, url)
+    })
+    return
+  }
+
+  if (pathname === '/api/auth/login' && method === 'POST') {
+    const pin = getConfiguredPin()
+    if (!pin) {
+      respondJson(response, 200, { ok: true })
+      return
+    }
+    let body: Record<string, unknown>
+    try {
+      body = await readJsonBody(request)
+    } catch {
+      respondError(response, 400, 'Invalid request body')
+      return
+    }
+    const inputPin = typeof body.pin === 'string' ? body.pin.trim() : ''
+    if (!inputPin || !safeTokenEqual(inputPin, pin)) {
+      respondError(response, 401, '访问密码不正确')
+      return
+    }
+    const token = computePinToken(pin)
+    const payload = JSON.stringify({ ok: true, token })
+    response.writeHead(200, {
+      'Access-Control-Allow-Origin': '*',
+      'Cache-Control': 'no-store',
+      'Content-Type': 'application/json; charset=utf-8',
+      'Set-Cookie': `${AUTH_COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000`
+    })
+    response.end(payload)
+    return
+  }
+
+  if (pathname === '/api/auth/logout' && method === 'POST') {
+    const payload = JSON.stringify({ ok: true })
+    response.writeHead(200, {
+      'Access-Control-Allow-Origin': '*',
+      'Cache-Control': 'no-store',
+      'Content-Type': 'application/json; charset=utf-8',
+      'Set-Cookie': `${AUTH_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0`
+    })
+    response.end(payload)
+    return
+  }
+
+  const isProtectedRoute =
+    pathname.startsWith('/api/') ||
+    pathname === '/media' ||
+    pathname === '/local-media' ||
+    pathname === '/local-cover'
+
+  if (isProtectedRoute && !isRequestAuthenticated(request, url)) {
+    respondError(response, 401, '需要输入局域网访问密码')
+    return
+  }
+
   if (method === 'POST') {
     if (pathname === '/api/author/settings') {
       await handleAuthorSettings(request, response)
@@ -538,6 +719,42 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
     }
     if (pathname === '/api/author/sync') {
       await handleAuthorSync(request, response)
+      return
+    }
+    if (pathname === '/api/posts/rating') {
+      let body: Record<string, unknown>
+      try {
+        body = await readJsonBody(request)
+      } catch {
+        respondError(response, 400, 'Invalid request body')
+        return
+      }
+      const postId = Number(body.postId)
+      const rating = normalizeRating(typeof body.rating === 'string' ? body.rating : '')
+      if (!Number.isInteger(postId) || postId <= 0) {
+        respondError(response, 400, 'Invalid postId')
+        return
+      }
+      setPostRating(postId, rating)
+      respondJson(response, 200, { ok: true, postId, rating })
+      return
+    }
+    if (pathname === '/api/local/rating') {
+      let body: Record<string, unknown>
+      try {
+        body = await readJsonBody(request)
+      } catch {
+        respondError(response, 400, 'Invalid request body')
+        return
+      }
+      const id = Number(body.id)
+      const rating = normalizeRating(typeof body.rating === 'string' ? body.rating : '')
+      if (!Number.isInteger(id) || id <= 0) {
+        respondError(response, 400, 'Invalid id')
+        return
+      }
+      setLocalVideoRating(id, rating)
+      respondJson(response, 200, { ok: true, id, rating })
       return
     }
     respondError(response, 404, 'Not found')
@@ -548,7 +765,8 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
     const info = getWebServerInfo()
     respondJson(response, 200, {
       ...info,
-      downloadPath: getDownloadPath()
+      downloadPath: getDownloadPath(),
+      pinRequired: Boolean(getConfiguredPin())
     })
     return
   }
@@ -565,10 +783,13 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       max: MAX_PAGE_SIZE
     })
     const filters = buildFeedFilters(url)
-    const result = getAllPosts(page, pageSize, filters, {
-      field: 'downloaded_at',
-      order: 'DESC'
-    })
+    const sortParam = url.searchParams.get('sort')
+    const seedParam = parseInteger(url.searchParams.get('seed'), 0, { min: 0 })
+    const sortConfig: PostSortConfig =
+      sortParam === 'random'
+        ? { field: 'random', order: 'DESC', seed: seedParam || Math.floor(Math.random() * 1e9) }
+        : { field: 'downloaded_at', order: 'DESC' }
+    const result = getAllPosts(page, pageSize, filters, sortConfig)
     respondJson(response, 200, {
       page,
       pageSize,
@@ -577,6 +798,97 @@ async function handleRequest(request: IncomingMessage, response: ServerResponse)
       authors: result.authors,
       posts: result.posts.map(buildWebPost)
     })
+    return
+  }
+
+  if (pathname === '/api/local/feed') {
+    const page = parseInteger(url.searchParams.get('page'), 1, { min: 1 })
+    const pageSize = parseInteger(url.searchParams.get('pageSize'), DEFAULT_PAGE_SIZE, {
+      min: 1,
+      max: MAX_PAGE_SIZE
+    })
+    const folder = (url.searchParams.get('folder') || '').trim()
+    const keyword = (url.searchParams.get('keyword') || '').trim().toLowerCase()
+    const rawRating = (url.searchParams.get('rating') || '').trim()
+    const analyzedOnly = parseBoolean(url.searchParams.get('analyzedOnly'))
+    const sortParam = url.searchParams.get('sort')
+    const seed = parseInteger(url.searchParams.get('seed'), 1, { min: 1 })
+
+    const allRows = listLocalVideoSummaryRows().filter((r) => r.file_missing !== 1)
+
+    // 统计顶层/所在目录供手机端横向目录栏筛选
+    const folderMap = new Map<string, { path: string; name: string; count: number }>()
+    for (const r of allRows) {
+      if (!r.folder) continue
+      const prev = folderMap.get(r.folder)
+      if (prev) prev.count += 1
+      else folderMap.set(r.folder, { path: r.folder, name: folderBaseName(r.folder), count: 1 })
+    }
+    const folders = Array.from(folderMap.values())
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name, 'zh-Hans-CN'))
+      .slice(0, 80)
+
+    let filtered = allRows.filter((r) => {
+      if (folder && r.folder !== folder) return false
+      if (analyzedOnly && r.analysis_status !== 'done') return false
+      if (rawRating === 'unrated' && r.rating) return false
+      if (rawRating === 'rated' && !r.rating) return false
+      if (['S', 'A', 'B', 'C', 'D'].includes(rawRating) && r.rating !== rawRating) return false
+      if (keyword) {
+        const hay = `${r.title} ${r.folder} ${r.remark || ''} ${r.manual_tags || ''} ${r.analysis_tags || ''}`.toLowerCase()
+        if (!hay.includes(keyword)) return false
+      }
+      return true
+    })
+
+    if (sortParam === 'random') {
+      filtered = [...filtered].sort(
+        (a, b) => deterministicLocalHash(a.id, seed) - deterministicLocalHash(b.id, seed)
+      )
+    }
+
+    const total = filtered.length
+    const start = (page - 1) * pageSize
+    const slice = filtered.slice(start, start + pageSize)
+
+    respondJson(response, 200, {
+      page,
+      pageSize,
+      total,
+      hasMore: start + slice.length < total,
+      folders,
+      posts: slice.map(buildWebLocalVideo)
+    })
+    return
+  }
+
+  if (pathname === '/local-media') {
+    const id = parseInteger(url.searchParams.get('id'), 0, { min: 1 })
+    if (!id) {
+      respondError(response, 400, 'Missing id')
+      return
+    }
+    const row = getLocalVideoRowById(id)
+    if (!row || !row.file_path || !existsSync(row.file_path)) {
+      respondError(response, 404, 'Local video not found')
+      return
+    }
+    streamFile(request, response, row.file_path)
+    return
+  }
+
+  if (pathname === '/local-cover') {
+    const id = parseInteger(url.searchParams.get('id'), 0, { min: 1 })
+    if (!id) {
+      respondError(response, 400, 'Missing id')
+      return
+    }
+    const row = getLocalVideoRowById(id)
+    if (!row || !row.cover_path || !existsSync(row.cover_path)) {
+      respondError(response, 404, 'Cover not found')
+      return
+    }
+    streamFile(request, response, row.cover_path)
     return
   }
 

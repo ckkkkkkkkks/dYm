@@ -31,6 +31,13 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { RatingPicker } from '@/components/common/RatingBadge'
+import { usePlayerToolbox } from '@/components/media/usePlayerToolbox'
+import {
+  BookmarksStrip,
+  PlayerToolboxButtons,
+  ProgressMarkersOverlay
+} from '@/components/media/PlayerToolboxUI'
+import { AddToPlaylistDialog } from '@/components/playlists/AddToPlaylistDialog'
 import { getAvatarUrl, getMergedTags, toMediaSrc } from '@/lib/utils'
 import { formatBytes, formatCompactNumber, formatMillisTime, formatPostDate } from '@/lib/format'
 import { normalizeRating, type ManualRating } from '@shared/rating'
@@ -130,6 +137,13 @@ export function MediaViewer({
   const [deletingPost, setDeletingPost] = useState(false)
   const [localRating, setLocalRating] = useState<ManualRating>(() => normalizeRating(post?.rating))
   const [ratingBusy, setRatingBusy] = useState(false)
+  const [playlistDialogOpen, setPlaylistDialogOpen] = useState(false)
+
+  const toolbox = usePlayerToolbox({
+    itemType: 'post',
+    itemId: post?.id ?? null,
+    enabled: open && Boolean(post)
+  })
 
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const autoTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
@@ -497,6 +511,47 @@ export function MediaViewer({
         void handleOpenExternal()
         return
       }
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && isVideo) {
+        const lower = e.key.toLowerCase()
+        if (lower === 'r') {
+          e.preventDefault()
+          toolbox.rotateRight()
+          return
+        }
+        if (lower === 'h') {
+          e.preventDefault()
+          toolbox.toggleMirror()
+          return
+        }
+        if (e.key === '[') {
+          e.preventDefault()
+          toolbox.setPointA(videoRef.current?.currentTime ?? currentTime)
+          return
+        }
+        if (e.key === ']') {
+          e.preventDefault()
+          toolbox.setPointB(videoRef.current?.currentTime ?? currentTime)
+          return
+        }
+        if (e.key === '\\') {
+          e.preventDefault()
+          toolbox.clearAB()
+          return
+        }
+        if (lower === 'm') {
+          e.preventDefault()
+          void toolbox.addBookmark(videoRef.current?.currentTime ?? currentTime)
+          return
+        }
+        if (lower === 's') {
+          e.preventDefault()
+          void toolbox.captureScreenshot(
+            videoRef.current,
+            post?.desc || post?.caption || post?.aweme_id || 'douyin'
+          )
+          return
+        }
+      }
       if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Delete') {
         e.preventDefault()
         if (confirmDeletePost) {
@@ -555,7 +610,9 @@ export function MediaViewer({
     togglePlay,
     toggleFullscreen,
     revealFsControls,
-    handleOpenExternal
+    handleOpenExternal,
+    toolbox,
+    currentTime
   ])
 
   const handleDownload = async (): Promise<void> => {
@@ -937,7 +994,8 @@ export function MediaViewer({
                   key={media.video}
                   src={toMediaSrc(media.video)}
                   poster={media.cover ? toMediaSrc(media.cover) : undefined}
-                  className="relative h-full max-w-full object-contain"
+                  className="relative h-full max-w-full object-contain transition-transform duration-150"
+                  style={toolbox.videoTransformStyle}
                   autoPlay
                   loop={loop}
                   playsInline
@@ -948,7 +1006,10 @@ export function MediaViewer({
                       selectAdjacentPost(1)
                     }
                   }}
-                  onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
+                  onTimeUpdate={(e) => {
+                    toolbox.enforceABLoop(e.currentTarget)
+                    setCurrentTime(e.currentTarget.currentTime)
+                  }}
                   onDurationChange={(e) => setDuration(e.currentTarget.duration)}
                   onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
                   onProgress={(e) => {
@@ -1049,11 +1110,27 @@ export function MediaViewer({
                   className="absolute left-0 top-1/2 h-1 -translate-y-1/2 rounded-sm bg-[var(--accent)]"
                   style={{ width: `${playedPct}%` }}
                 />
+                <ProgressMarkersOverlay
+                  duration={duration}
+                  abStart={toolbox.abStart}
+                  abEnd={toolbox.abEnd}
+                  bookmarks={toolbox.bookmarks}
+                  onSeek={(sec) => {
+                    if (videoRef.current) videoRef.current.currentTime = sec
+                  }}
+                />
                 <div
                   className="absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow"
                   style={{ left: `${playedPct}%` }}
                 />
               </div>
+              <BookmarksStrip
+                bookmarks={toolbox.bookmarks}
+                onSeek={(sec) => {
+                  if (videoRef.current) videoRef.current.currentTime = sec
+                }}
+                onDelete={(id) => void toolbox.deleteBookmark(id)}
+              />
               <div className="flex items-center gap-2.5 whitespace-nowrap @min-[560px]:gap-3.5">
                 <button
                   onClick={togglePlay}
@@ -1154,6 +1231,28 @@ export function MediaViewer({
                     </div>
                   )}
                 </div>
+                <PlayerToolboxButtons
+                  rotation={toolbox.rotation}
+                  mirrored={toolbox.mirrored}
+                  abStart={toolbox.abStart}
+                  abEnd={toolbox.abEnd}
+                  savingScreenshot={toolbox.savingScreenshot}
+                  onRotate={toolbox.rotateRight}
+                  onMirror={toolbox.toggleMirror}
+                  onSetA={() => toolbox.setPointA(videoRef.current?.currentTime ?? currentTime)}
+                  onSetB={() => toolbox.setPointB(videoRef.current?.currentTime ?? currentTime)}
+                  onClearAB={toolbox.clearAB}
+                  onAddBookmark={() =>
+                    void toolbox.addBookmark(videoRef.current?.currentTime ?? currentTime)
+                  }
+                  onScreenshot={() =>
+                    void toolbox.captureScreenshot(
+                      videoRef.current,
+                      post?.desc || post?.caption || post?.aweme_id || 'douyin'
+                    )
+                  }
+                  onAddToPlaylist={() => setPlaylistDialogOpen(true)}
+                />
                 <button
                   type="button"
                   disabled={capturingCover}
@@ -1579,6 +1678,14 @@ export function MediaViewer({
           </div>
         </div>
       </div>
+      {post && (
+        <AddToPlaylistDialog
+          open={playlistDialogOpen}
+          onOpenChange={setPlaylistDialogOpen}
+          items={[{ itemType: 'post', itemId: post.id }]}
+          title={title}
+        />
+      )}
     </div>,
     overlayRoot ?? document.body
   )

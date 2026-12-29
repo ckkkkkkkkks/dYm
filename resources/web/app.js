@@ -1,6 +1,8 @@
 const state = {
+  source: 'douyin', // 'douyin' | 'local'
   tags: [],
   authors: [],
+  folders: [],
   posts: [],
   page: 1,
   pageSize: 18,
@@ -26,7 +28,11 @@ const state = {
   },
   filters: {
     secUid: '',
+    folder: '',
     keyword: '',
+    rating: '',
+    random: false,
+    randomSeed: Math.floor(Math.random() * 1e9) + 1,
     analyzedOnly: false
   }
 }
@@ -48,7 +54,15 @@ const el = {
   toast: document.getElementById('toast'),
   searchInput: document.getElementById('searchInput'),
   searchClear: document.getElementById('searchClear'),
-  analyzedToggle: document.getElementById('analyzedToggle')
+  analyzedToggle: document.getElementById('analyzedToggle'),
+  tabDouyin: document.getElementById('tabDouyin'),
+  tabLocal: document.getElementById('tabLocal'),
+  ratingBar: document.getElementById('ratingBar'),
+  shuffleToggle: document.getElementById('shuffleToggle'),
+  pinOverlay: document.getElementById('pinOverlay'),
+  pinForm: document.getElementById('pinForm'),
+  pinInput: document.getElementById('pinInput'),
+  pinError: document.getElementById('pinError')
 }
 
 let storyObserver = null
@@ -204,6 +218,23 @@ function consumeHistory(steps = 1) {
 // ── Author Bar ──
 
 function renderAuthors() {
+  if (state.source === 'local') {
+    const items = [{ path: '', name: '全部目录', count: 0 }, ...state.folders]
+    el.authorScroll.innerHTML = items
+      .map(
+        (f) =>
+          `<button class="author-tab ${state.filters.folder === f.path ? 'is-active' : ''}" data-folder="${esc(f.path)}">${esc(f.name)}${f.count ? ` (${f.count})` : ''}</button>`
+      )
+      .join('')
+    el.authorScroll.querySelectorAll('.author-tab').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.filters.folder = btn.dataset.folder || ''
+        el.grid.scrollTop = 0
+        loadGrid(true)
+      })
+    })
+    return
+  }
   const items = [{ sec_uid: '', nickname: '全部' }, ...state.authors]
   el.authorScroll.innerHTML = items
     .map(
@@ -579,14 +610,22 @@ function coverUrl(post) {
 function gridItemHtml(post) {
   const cover = coverUrl(post)
   const desc = truncate(post.desc || post.caption || post.analysis?.summary || '', 20)
-  const badge = post.isImagePost ? `${post.media?.imageUrls?.length || 0} 图` : ''
+  const badge = post.isImagePost
+    ? `${post.media?.imageUrls?.length || 0} 图`
+    : post.duration
+      ? formatTime(post.duration)
+      : ''
+  const effectiveRating = post.rating || post.authorRating || ''
+  const authorLabel =
+    post.source === 'local' ? post.author?.nickname || '本地' : `@${post.author?.nickname || ''}`
 
   return `
     <div class="grid-item" data-post-id="${post.id}">
       ${cover ? `<img class="grid-cover" src="${esc(cover)}" />` : ''}
+      ${effectiveRating ? `<span class="grid-rating-pill tier-${esc(effectiveRating)}">${esc(effectiveRating)}</span>` : ''}
       ${badge ? `<span class="grid-badge">${esc(badge)}</span>` : ''}
       <div class="grid-info">
-        <div class="grid-author" data-author-uid="${esc(post.author?.secUid || '')}">@${esc(post.author?.nickname || '')}</div>
+        <div class="grid-author" data-author-uid="${esc(post.author?.secUid || '')}">${esc(authorLabel)}</div>
         ${desc ? `<div class="grid-desc">${esc(desc)}</div>` : ''}
       </div>
     </div>
@@ -631,14 +670,28 @@ async function loadGrid(reset = false) {
     page: String(state.page),
     pageSize: String(state.pageSize)
   })
-  if (state.filters.secUid) query.set('secUid', state.filters.secUid)
+  if (state.source === 'local') {
+    if (state.filters.folder) query.set('folder', state.filters.folder)
+  } else {
+    if (state.filters.secUid) query.set('secUid', state.filters.secUid)
+  }
   if (state.filters.keyword) query.set('keyword', state.filters.keyword)
+  if (state.filters.rating) query.set('rating', state.filters.rating)
   if (state.filters.analyzedOnly) query.set('analyzedOnly', 'true')
+  if (state.filters.random) {
+    query.set('sort', 'random')
+    query.set('seed', String(state.filters.randomSeed))
+  }
 
   try {
-    const payload = await fetchJson(`/api/feed?${query}`)
+    const endpoint = state.source === 'local' ? '/api/local/feed' : '/api/feed'
+    const payload = await fetchJson(`${endpoint}?${query}`)
     if (seq !== state.loadSeq || epoch !== state.feedEpoch) return
-    state.authors = payload.authors || []
+    if (state.source === 'local') {
+      state.folders = payload.folders || []
+    } else {
+      state.authors = payload.authors || []
+    }
     state.total = payload.total || 0
     state.hasMore = Boolean(payload.hasMore)
 
@@ -788,6 +841,14 @@ function storyHtml(post, index, total) {
         <button class="rail-button" type="button" data-action="mute" aria-label="静音">
           ${state.globalMuted ? icons.muted : icons.volume}
         </button>
+        <div class="story-rating-group" data-rate-post-id="${post.id}" data-rate-source="${esc(post.source || state.source)}">
+          ${['S', 'A', 'B', 'C', 'D']
+            .map(
+              (tier) =>
+                `<button class="rail-rate-btn ${post.rating === tier ? 'is-active' : ''}" type="button" data-rate-tier="${tier}">${tier}</button>`
+            )
+            .join('')}
+        </div>
       </aside>
     </article>`
 }
@@ -1017,6 +1078,33 @@ function bindStories() {
       state.globalMuted = !state.globalMuted
       syncMute()
       void applyMuteToActive()
+    })
+
+    story.querySelectorAll('.rail-rate-btn').forEach((btn) => {
+      btn.addEventListener('click', async (event) => {
+        event.stopPropagation()
+        const group = btn.closest('.story-rating-group')
+        const postId = Number(group?.dataset.ratePostId)
+        const source = group?.dataset.rateSource || state.source
+        const clickedTier = btn.dataset.rateTier || ''
+        const post = state.posts.find((p) => p.id === postId)
+        if (!post) return
+        const nextRating = post.rating === clickedTier ? '' : clickedTier
+        try {
+          if (source === 'local') {
+            await postJson('/api/local/rating', { id: postId, rating: nextRating })
+          } else {
+            await postJson('/api/posts/rating', { postId, rating: nextRating })
+          }
+          post.rating = nextRating
+          group.querySelectorAll('.rail-rate-btn').forEach((b) => {
+            b.classList.toggle('is-active', b.dataset.rateTier === nextRating)
+          })
+          showToast(nextRating ? `已设为 ${nextRating} 级` : '已清除评级')
+        } catch (err) {
+          showToast(err.message || '评级失败')
+        }
+      })
     })
 
     const authorEl = story.querySelector('.story-author[data-author-uid]')
@@ -1482,9 +1570,83 @@ el.analyzedToggle.addEventListener('click', () => {
   loadGrid(true)
 })
 
+function switchSource(nextSource) {
+  if (state.source === nextSource) return
+  if (isPlayerOpen()) hidePlayer()
+  hideAuthorModal()
+  state.source = nextSource
+  state.authorPage = false
+  state.author = null
+  state.filters.secUid = ''
+  state.filters.folder = ''
+  el.authorPanel.hidden = true
+  el.authorPanel.innerHTML = ''
+  el.tabDouyin.classList.toggle('is-active', nextSource === 'douyin')
+  el.tabLocal.classList.toggle('is-active', nextSource === 'local')
+  el.searchInput.placeholder =
+    nextSource === 'local' ? '搜索本地视频、目录、标签' : '搜索描述、作者、标签'
+  el.grid.scrollTop = 0
+  loadGrid(true)
+}
+
+el.tabDouyin?.addEventListener('click', () => switchSource('douyin'))
+el.tabLocal?.addEventListener('click', () => switchSource('local'))
+
+el.ratingBar?.querySelectorAll('.rating-chip').forEach((chip) => {
+  chip.addEventListener('click', () => {
+    const val = chip.dataset.rating || ''
+    state.filters.rating = val
+    el.ratingBar.querySelectorAll('.rating-chip').forEach((c) => {
+      c.classList.toggle('is-active', (c.dataset.rating || '') === val)
+    })
+    el.grid.scrollTop = 0
+    loadGrid(true)
+  })
+})
+
+el.shuffleToggle?.addEventListener('click', () => {
+  if (!state.filters.random) {
+    state.filters.random = true
+    state.filters.randomSeed = Math.floor(Math.random() * 1e9) + 1
+    el.shuffleToggle.classList.add('is-active')
+    el.shuffleToggle.textContent = '🎲 换一批'
+  } else {
+    state.filters.randomSeed = Math.floor(Math.random() * 1e9) + 1
+  }
+  el.grid.scrollTop = 0
+  loadGrid(true)
+})
+
+el.shuffleToggle?.addEventListener('contextmenu', (e) => {
+  e.preventDefault()
+  if (!state.filters.random) return
+  state.filters.random = false
+  el.shuffleToggle.classList.remove('is-active')
+  el.shuffleToggle.textContent = '🎲 随机'
+  loadGrid(true)
+})
+
+el.pinForm?.addEventListener('submit', async (e) => {
+  e.preventDefault()
+  const pin = (el.pinInput?.value || '').trim()
+  if (!pin) return
+  if (el.pinError) el.pinError.hidden = true
+  try {
+    await postJson('/api/auth/login', { pin })
+    if (el.pinOverlay) el.pinOverlay.hidden = true
+    if (el.pinInput) el.pinInput.value = ''
+    await loadInitialFeed()
+  } catch (err) {
+    if (el.pinError) {
+      el.pinError.textContent = err.message || '密码错误'
+      el.pinError.hidden = false
+    }
+  }
+})
+
 // ── Bootstrap ──
 
-async function bootstrap() {
+async function loadInitialFeed() {
   el.gridLoading.style.display = 'flex'
   try {
     const [, tags] = await Promise.all([fetchJson('/api/info'), fetchJson('/api/tags')])
@@ -1494,9 +1656,23 @@ async function bootstrap() {
     el.grid.innerHTML = `
       <div class="grid-empty">
         <h2>连接失败</h2>
-        <p>请确认桌面客户端已启动</p>
+        <p>${esc(err.message || '请确认桌面客户端已启动')}</p>
       </div>`
   }
+}
+
+async function bootstrap() {
+  try {
+    const auth = await fetchJson('/api/auth/status')
+    if (auth.required && !auth.authenticated) {
+      if (el.pinOverlay) el.pinOverlay.hidden = false
+      el.pinInput?.focus()
+      return
+    }
+  } catch {
+    /* ignore auth status fallback */
+  }
+  await loadInitialFeed()
 }
 
 bootstrap()

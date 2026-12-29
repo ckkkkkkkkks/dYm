@@ -19,6 +19,8 @@ export interface DbLocalVideoRow {
   manual_tags: string | null
   remark: string | null
   last_position: number
+  play_count: number
+  last_played_at: number
   video_codec: string
   audio_codec: string
   pix_fmt: string
@@ -74,6 +76,7 @@ export interface SaveLocalVideoAnalysisInput {
 const SUMMARY_COLUMNS = `
   id, file_path, title, folder, cover_path, file_size, file_hash, file_missing,
   duration, width, height, rating, manual_tags, remark, last_position,
+  play_count, last_played_at,
   video_codec, audio_codec, pix_fmt,
   analysis_status, analysis_error, analysis_model, analysis_summary,
   analysis_category, analysis_scene, analysis_content_level, analysis_tags,
@@ -318,6 +321,18 @@ export function setLocalVideoLastPosition(id: number, seconds: number): void {
   getDatabase()
     .prepare('UPDATE local_videos SET last_position = ? WHERE id = ?')
     .run(normalized, id)
+}
+
+export function recordLocalVideoPlay(id: number): { play_count: number; last_played_at: number } {
+  const now = Math.floor(Date.now() / 1000)
+  const db = getDatabase()
+  db.prepare(
+    'UPDATE local_videos SET play_count = COALESCE(play_count, 0) + 1, last_played_at = ? WHERE id = ?'
+  ).run(now, id)
+  const row = db
+    .prepare('SELECT play_count, last_played_at FROM local_videos WHERE id = ?')
+    .get(id) as { play_count: number; last_played_at: number } | undefined
+  return row ?? { play_count: 1, last_played_at: now }
 }
 
 export function setLocalVideoAnalysisStatus(

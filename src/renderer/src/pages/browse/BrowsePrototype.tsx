@@ -7,10 +7,12 @@ import {
   ChevronDown,
   ChevronUp,
   Ellipsis,
+  Eye,
   EyeOff,
   FolderOpen,
   Images,
   Link as LinkIcon,
+  ListPlus,
   Play,
   RotateCw,
   Search,
@@ -27,7 +29,10 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { MediaViewer } from '@/components/media/MediaViewer'
+import { HoverVideoPreview } from '@/components/media/HoverVideoPreview'
+import { AddToPlaylistDialog } from '@/components/playlists/AddToPlaylistDialog'
 import { VideoDownloadDialog } from '@/components/media/VideoDownloadDialog'
+import type { PlaylistItemRef } from '@shared/playlists'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -110,8 +115,15 @@ export default function BrowsePrototype(): React.JSX.Element {
     active: boolean
   } | null>(null)
   const [downloadOpen, setDownloadOpen] = useState(false)
-  const [search, setSearch] = useState('')
-  const [debouncedSearch, setDebouncedSearch] = useState('')
+  const [hoverPreviewEnabled, setHoverPreviewEnabled] = useState<boolean>(
+    () => localStorage.getItem('hover_preview_enabled') !== '0'
+  )
+  const [playlistTargets, setPlaylistTargets] = useState<{
+    items: PlaylistItemRef[]
+    title?: string
+  } | null>(null)
+  const [search, setSearch] = useState(() => searchParams.get('q') || '')
+  const [debouncedSearch, setDebouncedSearch] = useState(() => searchParams.get('q') || '')
   const [author, setAuthor] = useState(urlAuthor)
   const [authorOpen, setAuthorOpen] = useState(false)
   const [selectedTags, setSelectedTags] = useState<string[]>([])
@@ -1003,6 +1015,25 @@ export default function BrowsePrototype(): React.JSX.Element {
           </span>
         )}
         <div className="flex-1" />
+        <button
+          type="button"
+          onClick={() => {
+            setHoverPreviewEnabled((prev) => {
+              const next = !prev
+              localStorage.setItem('hover_preview_enabled', next ? '1' : '0')
+              return next
+            })
+          }}
+          className={`flex h-7 shrink-0 items-center gap-1 rounded-[6px] border px-2 text-xs transition-colors ${
+            hoverPreviewEnabled
+              ? 'border-[var(--accent)]/40 bg-[var(--accent-soft)] font-medium text-[var(--accent)]'
+              : 'border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+          }`}
+          title="鼠标悬停视频卡片 0.5 秒自动静音预览，横向移动可快速扫帧"
+        >
+          <Eye size={12} />
+          悬停预览
+        </button>
         <span className="shrink-0 whitespace-nowrap text-xs text-[var(--text-tertiary)]">排序</span>
         <div className="flex h-7 shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[6px] bg-[var(--surface-muted)] p-0.5">
           {sortOptions.map((item) => (
@@ -1105,10 +1136,17 @@ export default function BrowsePrototype(): React.JSX.Element {
                 refreshKey={postRefreshMap[post.id] ?? 0}
                 isMultiSelected={selectedIds.has(post.id)}
                 multiSelectMode={selectedIds.size > 0}
+                hoverPreviewEnabled={hoverPreviewEnabled}
                 onCardClick={handleCardClick}
                 onOpen={openPost}
                 onSelect={setSelected}
                 onAnnotate={() => navigate(`/tags/video/${post.id}`)}
+                onAddToPlaylist={(p) =>
+                  setPlaylistTargets({
+                    items: [{ itemType: 'post', itemId: p.id }],
+                    title: p.caption || p.desc || '无标题'
+                  })
+                }
                 onCreator={() => navigate(`/creators?user=${encodeURIComponent(post.sec_uid)}`)}
                 onRate={handleSetPostRating}
                 onDelete={setDeleteTarget}
@@ -1178,6 +1216,19 @@ export default function BrowsePrototype(): React.JSX.Element {
               清除评级
             </button>
             <span className="mx-1 h-4 w-px bg-[var(--border)]" />
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                setPlaylistTargets({
+                  items: Array.from(selectedIds).map((id) => ({ itemType: 'post', itemId: id }))
+                })
+              }
+              className="h-7 gap-1 border-[var(--border)] bg-white px-2.5 text-xs text-[var(--text-primary)] hover:bg-[var(--surface-muted)]"
+            >
+              <ListPlus size={12} />
+              加入播单
+            </Button>
             <Button
               variant="outline"
               size="sm"
@@ -1389,6 +1440,14 @@ export default function BrowsePrototype(): React.JSX.Element {
         </DialogContent>
       </Dialog>
       <VideoDownloadDialog open={downloadOpen} onOpenChange={setDownloadOpen} />
+      <AddToPlaylistDialog
+        open={Boolean(playlistTargets)}
+        onOpenChange={(open) => {
+          if (!open) setPlaylistTargets(null)
+        }}
+        items={playlistTargets?.items ?? []}
+        title={playlistTargets?.title}
+      />
     </div>
   )
 }
@@ -1399,10 +1458,12 @@ function BrowseCard({
   refreshKey,
   isMultiSelected,
   multiSelectMode,
+  hoverPreviewEnabled,
   onCardClick,
   onOpen,
   onSelect,
   onAnnotate,
+  onAddToPlaylist,
   onCreator,
   onRate,
   onDelete
@@ -1412,10 +1473,12 @@ function BrowseCard({
   refreshKey: number
   isMultiSelected: boolean
   multiSelectMode: boolean
+  hoverPreviewEnabled: boolean
   onCardClick: (post: DbPost, event: React.MouseEvent) => void
   onOpen: (post: DbPost) => void
   onSelect: (post: DbPost) => void
   onAnnotate: () => void
+  onAddToPlaylist: (post: DbPost) => void
   onCreator: () => void
   onRate: (postId: number, rating: ManualRating) => void
   onDelete: (post: DbPost) => void
@@ -1478,7 +1541,23 @@ function BrowseCard({
             isMultiSelected ? 'ring-2 ring-[#0A84FF] bg-[#0A84FF]/8' : ''
           }`}
         >
-          <div className="relative aspect-[9/16] overflow-hidden rounded-lg bg-[#2A2A2E]">
+          <HoverVideoPreview
+            resolveSrc={
+              !isAlbum
+                ? async () => {
+                    const media = await window.api.post.getMediaFiles(
+                      post.sec_uid,
+                      post.folder_name,
+                      post.aweme_type
+                    )
+                    return media?.type === 'video' && media.video ? toMediaSrc(media.video) : null
+                  }
+                : undefined
+            }
+            poster={cover}
+            enabled={hoverPreviewEnabled && !isAlbum && !multiSelectMode}
+            className="relative aspect-[9/16] overflow-hidden rounded-lg bg-[#2A2A2E]"
+          >
             {cover ? (
               <img
                 src={cover}
@@ -1492,8 +1571,8 @@ function BrowseCard({
                 {isAlbum ? <Images size={32} /> : <Video size={32} />}
               </div>
             )}
-            <div className="absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/55 to-transparent" />
-            <span className="absolute left-1.5 top-1.5 flex h-5 items-center gap-1 rounded-[5px] bg-black/35 px-1.5 text-[11px] font-medium text-white backdrop-blur-sm">
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 z-[4] h-20 bg-gradient-to-t from-black/55 to-transparent" />
+            <span className="pointer-events-none absolute left-1.5 top-1.5 z-[5] flex h-5 items-center gap-1 rounded-[5px] bg-black/35 px-1.5 text-[11px] font-medium text-white backdrop-blur-sm">
               {isAlbum ? <Images size={11} /> : <Play size={11} />}
               {isAlbum ? '图集' : '视频'}
               {isAlbum && imageCount !== null && (
@@ -1501,7 +1580,7 @@ function BrowseCard({
               )}
             </span>
             {isAlbum && imageCount !== null && imageCount > 1 && (
-              <span className="absolute bottom-1.5 left-2 flex items-center gap-[3px]">
+              <span className="pointer-events-none absolute bottom-1.5 left-2 z-[5] flex items-center gap-[3px]">
                 {Array.from({ length: Math.min(imageCount, 5) }).map((_, dot) => (
                   <i
                     key={dot}
@@ -1511,37 +1590,37 @@ function BrowseCard({
               </span>
             )}
             {!isAlbum && post.duration ? (
-              <span className="absolute bottom-1.5 right-1.5 font-mono text-[11px] font-medium text-white">
+              <span className="pointer-events-none absolute bottom-1.5 right-1.5 z-[5] font-mono text-[11px] font-medium text-white">
                 {Math.floor(post.duration / 60)}:
                 {String(Math.floor(post.duration % 60)).padStart(2, '0')}
               </span>
             ) : null}
 
-            {!multiSelectMode && (
-              <span className="absolute inset-0 grid place-items-center bg-black/0 text-white opacity-0 transition group-hover:bg-black/25 group-hover:opacity-100">
+            {!multiSelectMode && !hoverPreviewEnabled && (
+              <span className="pointer-events-none absolute inset-0 z-[5] grid place-items-center bg-black/0 text-white opacity-0 transition group-hover:bg-black/25 group-hover:opacity-100">
                 <span className="grid h-11 w-11 place-items-center rounded-full bg-white/90 text-[var(--text-primary)]">
                   <Play size={20} className="ml-0.5" />
                 </span>
               </span>
             )}
             {isMultiSelected ? (
-              <span className="absolute right-1.5 top-1.5 grid h-6 w-6 place-items-center rounded-full bg-[#0A84FF] text-white shadow">
+              <span className="pointer-events-none absolute right-1.5 top-1.5 z-[5] grid h-6 w-6 place-items-center rounded-full bg-[#0A84FF] text-white shadow">
                 <Check size={13} strokeWidth={2.5} />
               </span>
             ) : multiSelectMode ? (
-              <span className="absolute right-1.5 top-1.5 h-6 w-6 rounded-full border-2 border-white/85 bg-black/25 backdrop-blur-sm" />
+              <span className="pointer-events-none absolute right-1.5 top-1.5 z-[5] h-6 w-6 rounded-full border-2 border-white/85 bg-black/25 backdrop-blur-sm" />
             ) : (
               <span
                 role="button"
                 aria-label="更多操作"
                 data-no-marquee
                 onClick={openMenuAt}
-                className="absolute right-1.5 top-1.5 hidden h-6 w-6 place-items-center rounded-[5px] bg-black/35 text-white backdrop-blur-sm hover:bg-black/55 group-hover:grid"
+                className="absolute right-1.5 top-1.5 z-[6] hidden h-6 w-6 place-items-center rounded-[5px] bg-black/35 text-white backdrop-blur-sm hover:bg-black/55 group-hover:grid"
               >
                 <Ellipsis size={13} />
               </span>
             )}
-          </div>
+          </HoverVideoPreview>
           <div className="flex min-w-0 flex-col gap-1">
             <p
               className={`h-[18px] truncate text-xs font-medium leading-[18px] ${
@@ -1626,12 +1705,26 @@ function BrowseCard({
           <ContextMenuShortcut className="font-mono text-[10px]">Space</ContextMenuShortcut>
         </ContextMenuItem>
         <ContextMenuItem
+          onClick={() => onAddToPlaylist(post)}
+          className="h-7 rounded-[6px] px-2 text-xs text-[var(--text-primary)] focus:bg-[var(--surface-muted)]"
+        >
+          <ListPlus size={13} className="mr-2" />
+          加入跨库播单…
+        </ContextMenuItem>
+        <ContextMenuItem
           onClick={onAnnotate}
           className="h-7 rounded-[6px] px-2 text-xs text-[var(--text-primary)] focus:bg-[var(--surface-muted)]"
         >
           <Tag size={13} className="mr-2" />
           添加标签…
           <ContextMenuShortcut className="font-mono text-[10px]">T</ContextMenuShortcut>
+        </ContextMenuItem>
+        <ContextMenuItem
+          onClick={() => onAddToPlaylist(post)}
+          className="h-7 rounded-[6px] px-2 text-xs text-[var(--text-primary)] focus:bg-[var(--surface-muted)]"
+        >
+          <ListPlus size={13} className="mr-2" />
+          加入跨库播单…
         </ContextMenuItem>
         <ContextMenuItem
           onClick={onAnnotate}

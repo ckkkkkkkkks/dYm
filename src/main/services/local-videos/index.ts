@@ -24,6 +24,7 @@ import {
   insertLocalVideo,
   listLocalVideoRows,
   listLocalVideoSummaryRows,
+  recordLocalVideoPlay,
   relocateLocalVideo,
   renameLocalFolderRows,
   resetStaleLocalVideoAnalysis,
@@ -66,6 +67,10 @@ import type {
   VideoAnalysis
 } from '../../../shared/analysis'
 import type {
+  LocalVideoArchiveOptions,
+  LocalVideoArchiveResult,
+  LocalVideoBatchRenameItem,
+  LocalVideoBatchRenameResult,
   LocalVideoDuplicateGroup,
   LocalVideoDuplicateScanResult,
   LocalVideoImportResult,
@@ -135,6 +140,8 @@ export function toLocalVideoSummaryItem(row: DbLocalVideoSummaryRow): LocalVideo
     manual_tags: safeParseJson<string[]>(row.manual_tags, []),
     remark: row.remark || '',
     last_position: row.last_position || 0,
+    play_count: row.play_count || 0,
+    last_played_at: row.last_played_at || 0,
     analysis_status: activeIds.has(row.id) ? 'analyzing' : row.analysis_status,
     analysis_error: row.analysis_error,
     analysis_model: row.analysis_model,
@@ -176,6 +183,8 @@ export function toLocalVideoItem(row: DbLocalVideoRow, coverVersion?: number): L
     manual_tags: safeParseJson<string[]>(row.manual_tags, []),
     remark: row.remark || '',
     last_position: row.last_position || 0,
+    play_count: row.play_count || 0,
+    last_played_at: row.last_played_at || 0,
     analysis_status: activeIds.has(row.id) ? 'analyzing' : row.analysis_status,
     analysis_error: row.analysis_error,
     analysis_model: row.analysis_model,
@@ -963,6 +972,149 @@ export async function renameLocalVideo(id: number, rawNewTitle: string): Promise
     file_hash: hash
   })
   return toLocalVideoItem(updated ?? row)
+}
+
+export function recordPlayLocalVideo(id: number): { play_count: number; last_played_at: number } {
+  return recordLocalVideoPlay(id)
+}
+
+export async function batchRenameLocalVideos(
+  items: LocalVideoBatchRenameItem[]
+): Promise<LocalVideoBatchRenameResult> {
+  let renamed = 0
+  let skipped = 0
+  let failed = 0
+  const errors: string[] = []
+  for (const item of items) {
+    const row = getLocalVideoRowById(item.id)
+    if (!row) {
+      skipped++
+      continue
+    }
+    const clean = item.newTitle.trim()
+    if (!clean || clean === row.title) {
+      skipped++
+      continue
+    }
+    try {
+      await renameLocalVideo(item.id, clean)
+      renamed++
+    } catch (error) {
+      failed++
+      errors.push(`${row.title}：${(error as Error).message}`)
+    }
+  }
+  return { renamed, skipped, failed, errors: errors.slice(0, 20) }
+}
+
+function sanitizeSubdirName(raw: string, fallback: string): string {
+  const cleaned = raw
+    .trim()
+    .replace(/[\\/:*?"<>|]/g, '_')
+    .replace(/[. ]+$/g, '')
+    .slice(0, 60)
+  return cleaned || fallback
+}
+
+function pickUniqueDestPath(dir: string, baseName: string, ext: string): string {
+  let candidate = join(dir, `${baseName}${ext}`)
+  let n = 1
+  while (existsSync(candidate)) {
+    candidate = join(dir, `${baseName}_${n}${ext}`)
+    n++
+  }
+  return candidate
+}
+
+export async function archiveLocalVideosByRule(
+  options: LocalVideoArchiveOptions
+): Promise<LocalVideoArchiveResult> {
+  let targetDir = (options.targetDir || '').trim()
+  if (!targetDir) {
+    const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+    const dialogOpts: Electron.OpenDialogOptions = {
+      title: options.mode === 'move' ? '选择归档移动目标根目录' : '选择归档复制目标根目录',
+      properties: ['openDirectory', 'createDirectory']
+    }
+    const res = win
+      ? await dialog.showOpenDialog(win, dialogOpts)
+      : await dialog.showOpenDialog(dialogOpts)
+    if (res.canceled || res.filePaths.length === 0) {
+      return { canceled: true, processed: 0, skipped: 0, failed: 0, targetDir: '', errors: [] }
+    }
+    targetDir = res.filePaths[0]
+  }
+
+  targetDir = resolve(targetDir)
+  if (!existsSync(targetDir)) mkdirSync(targetDir, { recursive: true })
+
+  let processed = 0
+  let skipped = 0
+  let failed = 0
+  const errors: string[] = []
+
+  for (const id of options.ids) {
+    const row = getLocalVideoRowById(id)
+    if (!row || !existsSync(row.file_path)) {
+      skipped++
+      continue
+    }
+    const ratingFolder = row.rating ? `${row.rating}级` : '未评级'
+    const manualTags = safeParseJson<string[]>(row.manual_tags, [])
+    const aiTags = safeParseJson<string[]>(row.analysis_tags, [])
+    const primaryTag = sanitizeSubdirName(manualTags[0] || aiTags[0] || '', '无标签')
+
+    let destDir = targetDir
+    if (options.structure === 'by_rating') {
+      destDir = join(targetDir, ratingFolder)
+    } else if (options.structure === 'by_tag') {
+      destDir = join(targetDir, primaryTag)
+    } else if (options.structure === 'by_rating_tag') {
+      destDir = join(targetDir, ratingFolder, primaryTag)
+    }
+    if (!existsSync(destDir)) mkdirSync(destDir, { recursive: true })
+
+    const parsed = parse(row.file_path)
+    const directDest = join(destDir, `${parsed.name}${parsed.ext}`)
+    if (resolve(directDest).toLowerCase() === resolve(row.file_path).toLowerCase()) {
+      skipped++
+      continue
+    }
+
+    const finalDest = existsSync(directDest)
+      ? pickUniqueDestPath(destDir, parsed.name, parsed.ext)
+      : directDest
+
+    try {
+      if (options.mode === 'copy') {
+        await copyFile(row.file_path, finalDest)
+      } else {
+        await moveFileSafe(row.file_path, finalDest)
+        const size = row.file_size > 0 ? row.file_size : statSync(finalDest).size
+        const hash = row.file_hash || computeFileFingerprint(finalDest, size)
+        relocateLocalVideo(row.id, {
+          file_path: finalDest,
+          title: parse(finalDest).name,
+          folder: dirname(finalDest),
+          file_size: size,
+          file_hash: hash
+        })
+      }
+      processed++
+    } catch (error) {
+      failed++
+      errors.push(`${row.title}：${(error as Error).message}`)
+    }
+  }
+
+  return {
+    canceled: false,
+    processed,
+    skipped,
+    failed,
+    targetDir,
+    errors: errors.slice(0, 20)
+  }
 }
 
 export async function renameLocalFolder(

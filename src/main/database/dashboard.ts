@@ -2,11 +2,23 @@ import { getDatabase } from './connection'
 
 // ========== Dashboard Stats ==========
 
+export interface RatingTierSummary {
+  tier: 'S' | 'A' | 'B' | 'C' | 'D'
+  users: number
+  posts: number
+  localVideos: number
+}
+
 export interface DashboardOverview {
   totalUsers: number
   totalPosts: number
   analyzedPosts: number
   todayDownloads: number
+  localVideosCount: number
+  localVideosSize: number
+  localVideosRated: number
+  playlistsCount: number
+  ratingDistribution: RatingTierSummary[]
 }
 
 export function getDashboardOverview(): DashboardOverview {
@@ -21,11 +33,53 @@ export function getDashboardOverview(): DashboardOverview {
       FROM posts`
     )
     .get() as { total: number; analyzed: number; today: number }
+
+  const localRow = database
+    .prepare(
+      `SELECT
+        COUNT(*) as cnt,
+        COALESCE(SUM(file_size), 0) as totalSize,
+        COALESCE(SUM(CASE WHEN rating IN ('S','A','B','C','D') THEN 1 ELSE 0 END), 0) as rated
+      FROM local_videos`
+    )
+    .get() as { cnt: number; totalSize: number; rated: number }
+
+  const playlistRow = database
+    .prepare('SELECT COUNT(*) as cnt FROM playlists')
+    .get() as { cnt: number }
+
+  const tiers: ('S' | 'A' | 'B' | 'C' | 'D')[] = ['S', 'A', 'B', 'C', 'D']
+  const userRatingRows = database
+    .prepare("SELECT rating, COUNT(*) as cnt FROM users WHERE rating IN ('S','A','B','C','D') GROUP BY rating")
+    .all() as { rating: string; cnt: number }[]
+  const postRatingRows = database
+    .prepare("SELECT rating, COUNT(*) as cnt FROM posts WHERE rating IN ('S','A','B','C','D') GROUP BY rating")
+    .all() as { rating: string; cnt: number }[]
+  const localRatingRows = database
+    .prepare("SELECT rating, COUNT(*) as cnt FROM local_videos WHERE rating IN ('S','A','B','C','D') GROUP BY rating")
+    .all() as { rating: string; cnt: number }[]
+
+  const userMap = new Map(userRatingRows.map((r) => [r.rating, r.cnt]))
+  const postMap = new Map(postRatingRows.map((r) => [r.rating, r.cnt]))
+  const localMap = new Map(localRatingRows.map((r) => [r.rating, r.cnt]))
+
+  const ratingDistribution: RatingTierSummary[] = tiers.map((tier) => ({
+    tier,
+    users: userMap.get(tier) ?? 0,
+    posts: postMap.get(tier) ?? 0,
+    localVideos: localMap.get(tier) ?? 0
+  }))
+
   return {
     totalUsers: userRow.cnt,
     totalPosts: postRow.total,
     analyzedPosts: postRow.analyzed,
-    todayDownloads: postRow.today
+    todayDownloads: postRow.today,
+    localVideosCount: localRow.cnt,
+    localVideosSize: localRow.totalSize,
+    localVideosRated: localRow.rated,
+    playlistsCount: playlistRow.cnt,
+    ratingDistribution
   }
 }
 

@@ -3,6 +3,7 @@ import { Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 import { WelcomeDialog } from '@/components/dialogs/WelcomeDialog'
 import { UpdateDialog } from '@/components/dialogs/UpdateDialog'
+import { CommandPalette } from '@/components/common/CommandPalette'
 import { DEVELOPER_MODE_EVENT } from '@/lib/developer-mode'
 import { CREATOR_PLATFORM_LABEL, detectCreatorPlatform } from '@shared/platforms'
 import { Sidebar } from './Sidebar'
@@ -59,6 +60,7 @@ export function AppLayout(): React.JSX.Element {
     <div className="flex h-screen min-h-0 overflow-hidden bg-[var(--bg)] text-[var(--text-primary)]">
       <WelcomeDialog />
       <UpdateDialog />
+      <CommandPalette />
       <Sidebar developerMode={developerMode === true} />
       <main data-overlay-root className="relative min-w-0 flex-1 overflow-hidden">
         <Outlet />

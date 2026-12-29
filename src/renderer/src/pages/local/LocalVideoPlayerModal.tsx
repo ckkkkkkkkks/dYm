@@ -35,6 +35,13 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { RatingPicker } from '@/components/common/RatingBadge'
+import { usePlayerToolbox } from '@/components/media/usePlayerToolbox'
+import {
+  BookmarksStrip,
+  PlayerToolboxButtons,
+  ProgressMarkersOverlay
+} from '@/components/media/PlayerToolboxUI'
+import { AddToPlaylistDialog } from '@/components/playlists/AddToPlaylistDialog'
 import { formatBytes, formatMillisTime } from '@/lib/format'
 import { toMediaSrc } from '@/lib/utils'
 import { normalizeRating, type ManualRating } from '@shared/rating'
@@ -92,7 +99,8 @@ export function LocalVideoPlayerModal({
   onOpenExternal,
   onMove,
   onRename,
-  onRequestRemove
+  onRequestRemove,
+  onPlayed
 }: {
   video: LocalVideoItem
   allVideos: LocalVideoItem[]
@@ -113,6 +121,7 @@ export function LocalVideoPlayerModal({
   onMove: () => Promise<boolean>
   onRename: (newTitle: string) => Promise<boolean>
   onRequestRemove: () => void
+  onPlayed?: (id: number, stats: { play_count: number; last_played_at: number }) => void
 }): React.JSX.Element {
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const progressRef = useRef<HTMLDivElement | null>(null)
@@ -153,6 +162,24 @@ export function LocalVideoPlayerModal({
   const [newTagInput, setNewTagInput] = useState('')
   const [remarkDraft, setRemarkDraft] = useState(video.remark || '')
   const [savingRemark, setSavingRemark] = useState(false)
+  const [playlistDialogOpen, setPlaylistDialogOpen] = useState(false)
+  const recordedPlayIdRef = useRef<number | null>(null)
+
+  const toolbox = usePlayerToolbox({
+    itemType: 'local',
+    itemId: video.id,
+    enabled: true
+  })
+
+  // 记录本地视频播放次数与最近观看时间（每个视频切换时计一次）
+  useEffect(() => {
+    if (recordedPlayIdRef.current === video.id || video.file_missing) return
+    recordedPlayIdRef.current = video.id
+    window.api.localVideos
+      .recordPlay(video.id)
+      .then((stats) => onPlayed?.(video.id, stats))
+      .catch(() => undefined)
+  }, [video.id, video.file_missing, onPlayed])
 
   const position = allVideos.findIndex((item) => item.id === video.id)
   const showNav = position >= 0 && allVideos.length > 1
@@ -384,6 +411,30 @@ export function LocalVideoPlayerModal({
       } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'e') {
         e.preventDefault()
         if (!video.file_missing) onOpenExternal()
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && !playbackError) {
+        const lower = e.key.toLowerCase()
+        if (lower === 'r') {
+          e.preventDefault()
+          toolbox.rotateRight()
+        } else if (lower === 'h') {
+          e.preventDefault()
+          toolbox.toggleMirror()
+        } else if (e.key === '[') {
+          e.preventDefault()
+          toolbox.setPointA(videoRef.current?.currentTime ?? currentTime)
+        } else if (e.key === ']') {
+          e.preventDefault()
+          toolbox.setPointB(videoRef.current?.currentTime ?? currentTime)
+        } else if (e.key === '\\') {
+          e.preventDefault()
+          toolbox.clearAB()
+        } else if (lower === 'm') {
+          e.preventDefault()
+          void toolbox.addBookmark(videoRef.current?.currentTime ?? currentTime)
+        } else if (lower === 's') {
+          e.preventDefault()
+          void toolbox.captureScreenshot(videoRef.current, detail.title || 'local_video')
+        }
       }
     }
     window.addEventListener('keydown', onKeyDown)
@@ -397,7 +448,11 @@ export function LocalVideoPlayerModal({
     duration,
     handleRateAndMaybeNext,
     onOpenExternal,
-    video.file_missing
+    video.file_missing,
+    playbackError,
+    toolbox,
+    currentTime,
+    detail.title
   ])
 
   const handleMoveReleaseAndRun = async (): Promise<void> => {
@@ -705,7 +760,8 @@ export function LocalVideoPlayerModal({
                       : toMediaSrc(detail.file_url_path)
                   }
                   poster={posterUrl || undefined}
-                  className="relative h-full max-w-full object-contain"
+                  className="relative h-full max-w-full object-contain transition-transform duration-150"
+                  style={toolbox.videoTransformStyle}
                   autoPlay
                   loop={loop}
                   playsInline
@@ -727,6 +783,7 @@ export function LocalVideoPlayerModal({
                     }
                   }}
                 onTimeUpdate={(e) => {
+                  toolbox.enforceABLoop(e.currentTarget)
                   const t = e.currentTarget.currentTime
                   setCurrentTime(t)
                   const now = Date.now()
@@ -835,11 +892,23 @@ export function LocalVideoPlayerModal({
                 className="absolute left-0 top-1/2 h-1 -translate-y-1/2 rounded-sm bg-[var(--accent)]"
                 style={{ width: `${playedPct}%` }}
               />
+              <ProgressMarkersOverlay
+                duration={duration}
+                abStart={toolbox.abStart}
+                abEnd={toolbox.abEnd}
+                bookmarks={toolbox.bookmarks}
+                onSeek={(sec) => seekToTime(sec)}
+              />
               <div
                 className="absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow"
                 style={{ left: `${playedPct}%` }}
               />
             </div>
+            <BookmarksStrip
+              bookmarks={toolbox.bookmarks}
+              onSeek={(sec) => seekToTime(sec)}
+              onDelete={(id) => void toolbox.deleteBookmark(id)}
+            />
 
             <div className="flex flex-wrap items-center gap-2.5">
               <button
@@ -884,6 +953,26 @@ export function LocalVideoPlayerModal({
                 </div>
               </span>
               <div className="flex-1" />
+              <PlayerToolboxButtons
+                rotation={toolbox.rotation}
+                mirrored={toolbox.mirrored}
+                abStart={toolbox.abStart}
+                abEnd={toolbox.abEnd}
+                savingScreenshot={toolbox.savingScreenshot}
+                disabled={detail.file_missing || playbackError}
+                onRotate={toolbox.rotateRight}
+                onMirror={toolbox.toggleMirror}
+                onSetA={() => toolbox.setPointA(videoRef.current?.currentTime ?? currentTime)}
+                onSetB={() => toolbox.setPointB(videoRef.current?.currentTime ?? currentTime)}
+                onClearAB={toolbox.clearAB}
+                onAddBookmark={() =>
+                  void toolbox.addBookmark(videoRef.current?.currentTime ?? currentTime)
+                }
+                onScreenshot={() =>
+                  void toolbox.captureScreenshot(videoRef.current, detail.title || 'local_video')
+                }
+                onAddToPlaylist={() => setPlaylistDialogOpen(true)}
+              />
               <button
                 type="button"
                 disabled={capturingCover || detail.file_missing || playbackError}
@@ -1399,6 +1488,12 @@ export function LocalVideoPlayerModal({
           </div>
         </div>
       </div>
+      <AddToPlaylistDialog
+        open={playlistDialogOpen}
+        onOpenChange={setPlaylistDialogOpen}
+        items={[{ itemType: 'local', itemId: detail.id }]}
+        title={detail.title}
+      />
     </div>,
     overlayRoot ?? document.body
   )

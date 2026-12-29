@@ -273,12 +273,30 @@ export default function FilesPage() {
     try {
       const allUsers = (await window.api.user.getAll()) ?? []
       if (!alive()) return
-      // 先把列表亮出来，大小限并发逐个回填，不让最慢的那个用户拖住整页
-      setUsers(allUsers)
+      // 只扫描有已下载作品的创作者（4000+ 创作者时跳过大量 0 下载空壳），避免无效磁盘遍历
+      const activeUsers = allUsers.filter((u) => (u.downloaded_count ?? 0) > 0)
+      setUsers(activeUsers)
       setLoading(false)
 
-      const queue = [...allUsers]
+      const queue = [...activeUsers]
       const sized: UserWithSize[] = []
+      const pendingUpdates = new Map<number, UserSize>()
+      let lastFlush = Date.now()
+
+      const flushUpdates = (): void => {
+        if (pendingUpdates.size === 0 || !alive()) return
+        const batch = new Map(pendingUpdates)
+        pendingUpdates.clear()
+        lastFlush = Date.now()
+        setUsers((prev) =>
+          prev.flatMap((item) => {
+            const size = batch.get(item.id)
+            if (!size) return [item]
+            return size.folderCount > 0 ? [{ ...item, ...size }] : []
+          })
+        )
+      }
+
       const worker = async (): Promise<void> => {
         while (alive()) {
           const user = queue.shift()
@@ -286,16 +304,15 @@ export default function FilesPage() {
           const size = await fetchUserSize(user.sec_uid)
           if (!alive()) return
           sized.push({ ...user, ...size })
-          // 没有文件的用户直接从列表移除（与原先的过滤一致）
-          setUsers((prev) =>
-            prev.flatMap((item) =>
-              item.id !== user.id ? [item] : size.folderCount > 0 ? [{ ...item, ...size }] : []
-            )
-          )
+          pendingUpdates.set(user.id, size)
+          if (pendingUpdates.size >= 20 || Date.now() - lastFlush >= 400) {
+            flushUpdates()
+          }
         }
       }
       await Promise.all(Array.from({ length: SIZE_CONCURRENCY }, worker))
       if (!alive()) return
+      flushUpdates()
 
       const sorted = sized
         .filter((u) => (u.folderCount ?? 0) > 0)
@@ -310,25 +327,21 @@ export default function FilesPage() {
   }
 
   const loadCoverPaths = useCallback(async (postList: DbPost[]): Promise<void> => {
-    const entries = await Promise.all(
-      postList
-        .filter((p) => p.folder_name)
-        .map(async (post) => {
-          try {
-            const path = await window.api.post.getCoverPath(post.sec_uid, post.folder_name)
-            return [post.aweme_id, path] as const
-          } catch {
-            return [post.aweme_id, null] as const
-          }
-        })
-    )
-    setCoverPaths((prev) => {
-      const next = { ...prev }
-      for (const [awemeId, path] of entries) {
-        if (path) next[awemeId] = path
-      }
-      return next
-    })
+    const items = postList
+      .filter((p) => p.folder_name)
+      .map((post) => ({
+        awemeId: post.aweme_id,
+        secUid: post.sec_uid,
+        folderName: post.folder_name
+      }))
+    if (items.length === 0) return
+    try {
+      const batch = await window.api.post.getCoverPaths(items)
+      if (!batch) return
+      setCoverPaths((prev) => ({ ...prev, ...batch }))
+    } catch {
+      /* ignore */
+    }
   }, [])
 
   const loadPosts = useCallback(

@@ -11,6 +11,7 @@ import { registerStorageIpc } from './storage'
 import { registerPanelIpc } from './panel'
 import { registerPoolIpc } from './pool'
 import { registerLocalVideosIpc } from './local-videos'
+import { registerPlaylistsIpc } from './playlists'
 
 /** 注册全部 IPC handler。按领域拆分在同目录各文件里，须在 app ready 之后调用 */
 export function registerIpcHandlers(): void {
@@ -27,4 +28,5 @@ export function registerIpcHandlers(): void {
   registerPanelIpc()
   registerPoolIpc()
   registerLocalVideosIpc()
+  registerPlaylistsIpc()
 }

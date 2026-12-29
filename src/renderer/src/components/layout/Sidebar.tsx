@@ -11,12 +11,15 @@ import {
   LibraryBig,
   Link2,
   ListTodo,
+  ListVideo,
   Radio,
+  Search,
   Settings,
   Users
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { VideoDownloadDialog } from '@/components/media/VideoDownloadDialog'
+import { emitOpenCommandPalette } from '@/components/common/CommandPalette'
 
 interface SidebarProps {
   developerMode: boolean
@@ -110,6 +113,12 @@ export function Sidebar({ developerMode }: SidebarProps): React.JSX.Element {
       active: (path) => path.startsWith('/local')
     },
     {
+      label: '跨库播单',
+      to: '/playlists',
+      icon: ListVideo,
+      active: (path) => path.startsWith('/playlists')
+    },
+    {
       label: '内容库',
       to: '/library/videos',
       icon: LibraryBig,
@@ -185,16 +194,37 @@ export function Sidebar({ developerMode }: SidebarProps): React.JSX.Element {
         )}
       </div>
 
-      <button
-        type="button"
-        onClick={() => setQuickAddOpen(true)}
-        className={`flex h-[38px] items-center justify-center gap-2 rounded-md bg-[#1D1D1F] px-3 text-sm font-medium text-white transition-colors hover:bg-black ${
-          collapsed ? 'w-full' : ''
-        }`}
-      >
-        <Link2 size={16} />
-        {!collapsed && <span>解析单个作品</span>}
-      </button>
+      <div className="flex flex-col gap-2">
+        <button
+          type="button"
+          onClick={emitOpenCommandPalette}
+          title="全局搜索（Ctrl+K）"
+          className={`flex h-8 items-center gap-2 rounded-md border border-[var(--border)] bg-[var(--surface-muted)]/70 px-2.5 text-xs text-[var(--text-secondary)] transition-colors hover:border-[#0A84FF]/40 hover:bg-white hover:text-[var(--text-primary)] ${
+            collapsed ? 'justify-center px-0' : ''
+          }`}
+        >
+          <Search size={14} className="shrink-0" />
+          {!collapsed && (
+            <>
+              <span className="flex-1 text-left">全局搜索…</span>
+              <kbd className="rounded border border-[var(--border)] bg-white px-1 py-0.5 font-mono text-[10px] text-[var(--text-tertiary)]">
+                Ctrl K
+              </kbd>
+            </>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setQuickAddOpen(true)}
+          className={`flex h-[38px] items-center justify-center gap-2 rounded-md bg-[#1D1D1F] px-3 text-sm font-medium text-white transition-colors hover:bg-black ${
+            collapsed ? 'w-full' : ''
+          }`}
+        >
+          <Link2 size={16} />
+          {!collapsed && <span>解析单个作品</span>}
+        </button>
+      </div>
 
       <nav className="flex flex-col gap-1">
         {items.map(({ label, to, icon: Icon, badge, active }) => {

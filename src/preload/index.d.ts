@@ -19,6 +19,10 @@ import type { PostAnalysisDetail } from '../shared/analysis'
 import type { PoolStatus } from '../shared/pool'
 import type {
   IncompatibleScanResult,
+  LocalVideoArchiveOptions,
+  LocalVideoArchiveResult,
+  LocalVideoBatchRenameItem,
+  LocalVideoBatchRenameResult,
   LocalVideoCodecInfo,
   LocalVideoConvertStartResult,
   LocalVideoDuplicateScanResult,
@@ -35,8 +39,17 @@ import type {
   BackupConfig,
   BackupDatabaseResult,
   MetadataExportResult,
-  MetadataImportResult
+  MetadataImportResult,
+  RestoreDatabaseResult
 } from '../shared/backup'
+import type {
+  PlaylistItemEntry,
+  PlaylistItemRef,
+  PlaylistItemType,
+  PlaylistSummary
+} from '../shared/playlists'
+import type { MediaBookmark, MediaBookmarkItemType } from '../shared/bookmarks'
+import type { GlobalSearchResult } from '../shared/search'
 import type { RatingFilter } from '../shared/rating'
 import type {
   MigrationStatus,
@@ -839,9 +852,47 @@ declare global {
       patch: Partial<Pick<BackupConfig, 'enabled' | 'dir' | 'keep'>>
     ) => Promise<BackupConfig>
     backupDatabase: () => Promise<BackupDatabaseResult>
+    restoreDatabase: () => Promise<RestoreDatabaseResult>
+    openAutoBackupDir: () => Promise<void>
     runRollingBackupNow: () => Promise<{ path: string; size: number }>
     exportMetadata: () => Promise<MetadataExportResult>
     importMetadata: () => Promise<MetadataImportResult>
+    saveScreenshot: (
+      dataUrl: string,
+      suggestedName: string
+    ) => Promise<{ path: string; dir: string }>
+    revealPath: (targetPath: string) => Promise<void>
+  }
+
+  interface PlaylistsAPI {
+    list: () => Promise<PlaylistSummary[]>
+    get: (id: number) => Promise<PlaylistSummary | undefined>
+    create: (name: string, description?: string) => Promise<PlaylistSummary>
+    update: (
+      id: number,
+      patch: { name?: string; description?: string }
+    ) => Promise<PlaylistSummary | undefined>
+    delete: (id: number) => Promise<boolean>
+    getItems: (playlistId: number) => Promise<PlaylistItemEntry[]>
+    addItems: (playlistId: number, items: PlaylistItemRef[]) => Promise<number>
+    removeItems: (playlistId: number, entryIds: number[]) => Promise<number>
+    reorder: (playlistId: number, orderedEntryIds: number[]) => Promise<void>
+    getForItem: (itemType: PlaylistItemType, itemId: number) => Promise<number[]>
+  }
+
+  interface BookmarksAPI {
+    list: (itemType: MediaBookmarkItemType, itemId: number) => Promise<MediaBookmark[]>
+    add: (
+      itemType: MediaBookmarkItemType,
+      itemId: number,
+      timeSec: number,
+      label?: string
+    ) => Promise<MediaBookmark>
+    delete: (id: number) => Promise<boolean>
+  }
+
+  interface SearchAPI {
+    global: (query: string, limitPerGroup?: number) => Promise<GlobalSearchResult>
   }
 
   interface UpdateInfo {
@@ -898,11 +949,23 @@ declare global {
     deleteUserFiles: (userId: number, secUid: string) => Promise<number>
   }
 
+  interface RatingTierSummary {
+    tier: 'S' | 'A' | 'B' | 'C' | 'D'
+    users: number
+    posts: number
+    localVideos: number
+  }
+
   interface DashboardOverview {
     totalUsers: number
     totalPosts: number
     analyzedPosts: number
     todayDownloads: number
+    localVideosCount?: number
+    localVideosSize?: number
+    localVideosRated?: number
+    playlistsCount?: number
+    ratingDistribution?: RatingTierSummary[]
   }
 
   interface TrendPoint {
@@ -966,6 +1029,9 @@ declare global {
     batchAddTags: (ids: number[], tags: string[]) => Promise<number>
     setRemark: (id: number, remark: string) => Promise<LocalVideoItem | undefined>
     saveProgress: (id: number, seconds: number) => Promise<void>
+    recordPlay: (id: number) => Promise<{ play_count: number; last_played_at: number }>
+    batchRename: (items: LocalVideoBatchRenameItem[]) => Promise<LocalVideoBatchRenameResult>
+    archiveByRule: (options: LocalVideoArchiveOptions) => Promise<LocalVideoArchiveResult>
     setCoverAtTime: (id: number, seconds: number) => Promise<LocalVideoItem>
     openFolder: (id: number) => Promise<void>
     openExternal: (id: number) => Promise<void>
@@ -1017,6 +1083,9 @@ declare global {
     panel: PanelAPI
     pool: PoolAPI
     localVideos: LocalVideosAPI
+    playlists: PlaylistsAPI
+    bookmarks: BookmarksAPI
+    search: SearchAPI
   }
 
   interface Window {

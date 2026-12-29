@@ -10,7 +10,7 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <title>dYm Feed</title>
-    <link rel="stylesheet" href="/app.css?v=10" />
+    <link rel="stylesheet" href="/app.css?v=11" />
   </head>
   <body>
     <div class="ambient" aria-hidden="true">
@@ -26,6 +26,10 @@
           <div class="brand">
             <span class="brand-dot"></span>
             <span class="brand-name">dYm</span>
+          </div>
+          <div class="source-tabs" role="tablist" aria-label="内容来源">
+            <button id="tabDouyin" class="source-tab is-active" type="button" data-source="douyin">抖音</button>
+            <button id="tabLocal" class="source-tab" type="button" data-source="local">本地</button>
           </div>
           <div class="search">
             <svg class="search-icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
@@ -44,6 +48,21 @@
           </button>
         </div>
       </header>
+
+      <div class="sub-filter-bar">
+        <div id="ratingBar" class="rating-bar">
+          <button class="rating-chip is-active" type="button" data-rating="">全部</button>
+          <button class="rating-chip" type="button" data-rating="S">S</button>
+          <button class="rating-chip" type="button" data-rating="A">A</button>
+          <button class="rating-chip" type="button" data-rating="B">B</button>
+          <button class="rating-chip" type="button" data-rating="C">C</button>
+          <button class="rating-chip" type="button" data-rating="D">D</button>
+          <button class="rating-chip" type="button" data-rating="unrated">未评</button>
+        </div>
+        <button id="shuffleToggle" class="rating-chip shuffle-chip" type="button" title="随机漫游">
+          🎲 随机
+        </button>
+      </div>
 
       <div class="author-bar">
         <div id="authorScroll" class="author-scroll"></div>
@@ -70,8 +89,18 @@
 
     <div id="authorModal" class="author-modal" hidden></div>
 
+    <div id="pinOverlay" class="pin-overlay" hidden>
+      <form id="pinForm" class="glass pin-card">
+        <h2>输入局域网访问密码</h2>
+        <p>此 dYm 客户端已开启 PIN 码保护</p>
+        <input id="pinInput" class="pin-input" type="password" inputmode="numeric" autocomplete="current-password" placeholder="输入访问密码" />
+        <div id="pinError" class="pin-error" hidden></div>
+        <button class="pin-submit" type="submit">解锁进入</button>
+      </form>
+    </div>
+
     <div id="toast" class="glass toast" role="status" aria-live="polite"></div>
 
-    <script type="module" src="/app.js?v=10"></script>
+    <script type="module" src="/app.js?v=11"></script>
   </body>
 </html>
